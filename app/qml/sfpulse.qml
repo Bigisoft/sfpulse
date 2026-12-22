@@ -11,6 +11,15 @@ ApplicationWindow {
     property bool helperChecked: false   // at least one call has finished (either way)
     property string batteryError: ""     // error text of the last Battery() reply, "" when fine
     property int currentTab: 0
+    // optional start tab: sailfish-qml sfpulse --tab=heat (battery, apps, network, services, startup, heat)
+    readonly property int startTab: {
+        var names = ["battery", "apps", "network", "services", "startup", "heat"]
+        var a = Qt.application.arguments
+        for (var i = 0; i < a.length; i++)
+            if (String(a[i]).indexOf("--tab=") === 0)
+                return Math.max(0, names.indexOf(String(a[i]).substring(6)))
+        return 0
+    }
     property var battery: null           // last good Battery() reply
     property var health: null            // last good BatteryHealth() reply
     property var appsInfo: null          // last Apps() reply without the list
@@ -310,7 +319,7 @@ ApplicationWindow {
             TabView {
                 id: tabs
                 anchors.fill: parent
-                currentIndex: 0
+                currentIndex: app.startTab
                 onCurrentIndexChanged: app.currentTab = currentIndex
 
                 header: TabBar { model: tabModel }

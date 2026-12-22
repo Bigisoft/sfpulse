@@ -16,6 +16,14 @@ Android phones can tell you which apps used your battery since the last charge. 
 
 Pulse only refreshes while it is open. The small recorder that collects the battery data in the background costs about 0.04% of one processor core.
 
+## Screenshots
+
+<p>
+<img src="docs/battery.jpg" width="200" alt="Battery tab">
+<img src="docs/apps.jpg" width="200" alt="Apps tab">
+<img src="docs/network.jpg" width="200" alt="Network tab (addresses blurred)">
+<img src="docs/heat.jpg" width="200" alt="Heat tab">
+</p>
 ## Install
 
 You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
