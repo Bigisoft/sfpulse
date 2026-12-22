@@ -1,0 +1,13 @@
+[Unit]
+Description=Task manager and battery use recorder (sfpulse)
+After=mce.service user@100000.service
+Wants=user@100000.service
+
+[Service]
+ExecStart=/usr/local/bin/sfpulse
+Restart=always
+RestartSec=10
+Nice=5
+
+[Install]
+WantedBy=multi-user.target

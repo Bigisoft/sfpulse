@@ -1,0 +1,287 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const attachCmd = "/usr/sbin/appsupport-attach"
+
+var pkgRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
+
+// isAppGroup: groups shown on the Apps tab.
+func isAppGroup(id string) bool {
+	return strings.HasPrefix(id, "a:") || strings.HasPrefix(id, "s:") || id == idAndroidSys
+}
+
+// locked: groups that are never stopped, whatever the UI asks.
+func (h *helper) locked(id string) bool {
+	switch {
+	case id == idHome, id == idSelf, id == idAndroidSys, id == idSystem, id == idScreen, id == idStandby:
+		return true
+	case strings.HasPrefix(id, "a:"):
+		pkg := id[2:]
+		return protectedPackages[pkg] || !h.procs.ix.thirdParty[pkg]
+	case strings.HasPrefix(id, "s:"):
+		for _, e := range h.procs.cache {
+			if e.group == id && e.prestart {
+				return true // kept running by the system (Phone)
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func (h *helper) stoppable(id string) bool {
+	return (strings.HasPrefix(id, "a:") || strings.HasPrefix(id, "s:")) && !h.locked(id)
+}
+
+type appJSON struct {
+	ID     string  `json:"id"`
+	Kind   string  `json:"kind"`
+	Name   string  `json:"name"`
+	Icon   string  `json:"icon"`
+	PID    int     `json:"pid"`
+	Procs  int     `json:"procs"`
+	CPU    float64 `json:"cpu"`
+	MemKb  int64   `json:"memKb"`
+	Locked bool    `json:"locked"`
+}
+
+type appsJSON struct {
+	OK         bool      `json:"ok"`
+	CPUPct     float64   `json:"cpuPct"`
+	MemUsedKb  int64     `json:"memUsedKb"`
+	MemTotalKb int64     `json:"memTotalKb"`
+	Apps       []appJSON `json:"apps"`
+}
+
+type groupLive struct {
+	procs   []sample
+	cpu     float64
+	mainPID int
+	mainRSS uint64
+}
+
+func groupSnapshot(snap liveSnapshot, keep func(string) bool) map[string]*groupLive {
+	g := map[string]*groupLive{}
+	for _, p := range snap.samples {
+		if !keep(p.e.group) {
+			continue
+		}
+		gl := g[p.e.group]
+		if gl == nil {
+			gl = &groupLive{}
+			g[p.e.group] = gl
+		}
+		gl.procs = append(gl.procs, p)
+		gl.cpu += snap.cpuPct[p.pid]
+		if p.rssKb > gl.mainRSS {
+			gl.mainRSS, gl.mainPID = p.rssKb, p.pid
+		}
+	}
+	return g
+}
+
+func (h *helper) appsReply(sortBy string) appsJSON {
+	snap := h.snapshot()
+	groups := groupSnapshot(snap, isAppGroup)
+	total, avail := meminfo()
+	rep := appsJSON{OK: true, CPUPct: round1(snap.total), MemUsedKb: total - avail, MemTotalKb: total, Apps: []appJSON{}}
+	budget := 14
+	for id, gl := range groups {
+		m := h.procs.ix.meta(id)
+		mem := h.pss.memKb(gl.procs, &budget)
+		rep.Apps = append(rep.Apps, appJSON{ID: id, Kind: m.Kind, Name: m.Name, Icon: m.Icon, PID: gl.mainPID,
+			Procs: len(gl.procs), CPU: round1(gl.cpu), MemKb: int64(mem), Locked: h.locked(id)})
+	}
+	sort.Slice(rep.Apps, func(i, j int) bool {
+		a, b := rep.Apps[i], rep.Apps[j]
+		if sortBy == "cpu" && a.CPU != b.CPU {
+			return a.CPU > b.CPU
+		}
+		if a.MemKb != b.MemKb {
+			return a.MemKb > b.MemKb
+		}
+		return a.ID < b.ID
+	})
+	return rep
+}
+
+// ---------- Detail ----------
+
+type detailJSON struct {
+	OK        bool    `json:"ok"`
+	ID        string  `json:"id"`
+	Kind      string  `json:"kind"`
+	Name      string  `json:"name"`
+	Icon      string  `json:"icon"`
+	Desc      string  `json:"desc"`
+	Running   bool    `json:"running"`
+	Stoppable bool    `json:"stoppable"`
+	Locked    bool    `json:"locked"`
+	Pct       float64 `json:"pct"`
+	Mah       float64 `json:"mah"`
+	Fg        int64   `json:"fg"`
+	Bg        int64   `json:"bg"`
+	CPU       int64   `json:"cpu"`
+	CPUNow    float64 `json:"cpuNow"`
+	MemKb     int64   `json:"memKb"`
+	Procs     int     `json:"procs"`
+	Conns     int     `json:"conns"`
+	BootKnown bool    `json:"bootKnown"`
+	BootOn    bool    `json:"bootOn"`
+}
+
+func (h *helper) detailReply(id string) detailJSON {
+	m := h.procs.ix.meta(id)
+	rep := detailJSON{OK: true, ID: id, Kind: m.Kind, Name: m.Name, Icon: m.Icon, Desc: m.Desc}
+	if s := h.bat.st.Cur; s != nil {
+		_, factor := h.bat.scale(s, h.bat.last)
+		for _, c := range h.consumers(s, factor) {
+			if c.ID == id {
+				rep.Pct, rep.Mah, rep.Fg, rep.Bg, rep.CPU = c.Pct, c.Mah, c.Fg, c.Bg, c.CPU
+				if c.Name != "" {
+					rep.Name, rep.Icon = c.Name, c.Icon
+				}
+				break
+			}
+		}
+	}
+	if id != idScreen && id != idStandby {
+		snap := h.snapshot()
+		groups := groupSnapshot(snap, func(g string) bool { return g == id })
+		if gl := groups[id]; gl != nil {
+			budget := 8
+			rep.Running = true
+			rep.Procs = len(gl.procs)
+			rep.CPUNow = round1(gl.cpu)
+			rep.MemKb = int64(h.pss.memKb(gl.procs, &budget))
+			rep.Conns = h.countConns(id, gl.procs)
+		}
+	}
+	rep.Locked = h.locked(id)
+	rep.Stoppable = rep.Running && h.stoppable(id)
+	if strings.HasPrefix(id, "a:") {
+		if on, known := h.boot.state(id[2:]); known {
+			rep.BootKnown, rep.BootOn = true, on
+		}
+	}
+	return rep
+}
+
+// ---------- StopApp ----------
+
+func forceStop(pkg string) error {
+	if !pkgRe.MatchString(pkg) {
+		return fmt.Errorf("bad package name")
+	}
+	out, err := run(20*time.Second, attachCmd, "am", "force-stop", pkg)
+	if err != nil {
+		return fmt.Errorf("force-stop %s: %v %s", pkg, err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// stopApp is called with h.mu held; it releases the lock around slow commands.
+func (h *helper) stopApp(id string) error {
+	samples := h.procs.scan()
+	switch {
+	case id == "a:*":
+		var pkgs []string
+		seen := map[string]bool{}
+		for _, p := range samples {
+			g := p.e.group
+			if strings.HasPrefix(g, "a:") && !seen[g] && h.stoppable(g) {
+				seen[g] = true
+				pkgs = append(pkgs, g[2:])
+			}
+		}
+		h.mu.Unlock()
+		defer h.mu.Lock()
+		// a few at a time: each call attaches to the container (about half a second)
+		var errs []string
+		var emu sync.Mutex
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 4)
+		for _, pkg := range pkgs {
+			wg.Add(1)
+			sem <- struct{}{}
+			go func(pkg string) {
+				defer func() { <-sem; wg.Done() }()
+				if err := forceStop(pkg); err != nil {
+					emu.Lock()
+					errs = append(errs, err.Error())
+					emu.Unlock()
+				}
+			}(pkg)
+		}
+		wg.Wait()
+		log.Printf("stopped %d Android apps", len(pkgs)-len(errs))
+		if len(errs) > 0 {
+			return fmt.Errorf("%s", strings.Join(errs, "; "))
+		}
+		return nil
+	case strings.HasPrefix(id, "a:"):
+		if !h.stoppable(id) {
+			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)
+		}
+		h.mu.Unlock()
+		defer h.mu.Lock()
+		log.Printf("force-stop %s", id[2:])
+		return forceStop(id[2:])
+	case strings.HasPrefix(id, "s:"):
+		if !h.stoppable(id) {
+			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)
+		}
+		type target struct {
+			pid   int
+			start uint64
+		}
+		var ts []target
+		for _, p := range samples {
+			// only the user's own processes of this app, never root or system ones
+			if p.e.group == id && p.e.uid == userUID && p.pid > 1 && p.pid != h.procs.self && !p.e.android {
+				ts = append(ts, target{p.pid, p.e.start})
+			}
+		}
+		if len(ts) == 0 {
+			return fmt.Errorf("not running")
+		}
+		for _, t := range ts {
+			_ = syscall.Kill(t.pid, syscall.SIGTERM)
+		}
+		log.Printf("stop %s: SIGTERM to %d processes", id, len(ts))
+		go func() {
+			time.Sleep(4 * time.Second)
+			for _, t := range ts {
+				b, err := readStatStart(t.pid)
+				if err == nil && b == t.start {
+					_ = syscall.Kill(t.pid, syscall.SIGKILL)
+				}
+			}
+		}()
+		return nil
+	}
+	return fmt.Errorf("%s cannot be stopped", id)
+}
+
+func readStatStart(pid int) (uint64, error) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	_, _, _, start, _, ok := parseStat(b)
+	if !ok {
+		return 0, fmt.Errorf("bad stat")
+	}
+	return start, nil
+}

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pulse
+Icon=/usr/share/sfpulse/icon.png
+Exec=sailfish-qml sfpulse
+X-Nemo-Single-Instance=yes
+
+[X-Sailjail]
+Sandboxing=Disabled

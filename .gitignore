@@ -1,0 +1,6 @@
+# build outputs, release archives, local tool data
+dist/
+*.tar.gz
+.serena/
+helper/sfpulse
+design/

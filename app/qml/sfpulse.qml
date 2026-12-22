@@ -1,0 +1,313 @@
+import QtQuick 2.6
+import Sailfish.Silica 1.0
+import Sailfish.Silica.private 1.0
+import Nemo.DBus 2.0
+
+ApplicationWindow {
+    id: app
+
+    // Never name root properties enabled, active, width, ... (silently blanks the app).
+    property bool helperUp: false        // the last call reached the helper
+    property bool helperChecked: false   // at least one call has finished (either way)
+    property string batteryError: ""     // error text of the last Battery() reply, "" when fine
+    property int currentTab: 0
+    property var battery: null           // last good Battery() reply
+    property var appsInfo: null          // last Apps() reply without the list
+    property string appsSort: "mem"
+    property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
+    property int netConnCount: 0
+    property bool hideLocal: false
+    property bool servicesByCpu: false
+    property string serviceFilter: ""
+    property bool showCore: false
+    property var mainPage: null
+    property var busy: ({})              // method -> call in flight
+
+    property ListModel consumersModel: ListModel {}
+    property ListModel appsModel: ListModel {}
+    property ListModel netModel: ListModel {}
+    property ListModel servicesModel: ListModel {}
+    property ListModel startupModel: ListModel {}
+
+    property var lastNet: null
+    property var lastServices: null
+
+    signal startupChanged(string id, bool on)
+
+    DBusInterface {
+        id: svc
+        service: "org.sfpulse"
+        path: "/org/sfpulse"
+        iface: "org.sfpulse"
+    }
+
+    // Update a ListModel in place (keyed), so scroll position, open menus and running
+    // remorse timers survive the periodic refresh and rank changes animate.
+    function syncModel(model, rows, key) {
+        var i, j, found
+        for (i = 0; i < rows.length; i++) {
+            found = -1
+            for (j = i; j < model.count; j++) {
+                if (model.get(j)[key] === rows[i][key]) { found = j; break }
+            }
+            if (found < 0) {
+                model.insert(i, rows[i])
+            } else {
+                if (found !== i)
+                    model.move(found, i, 1)
+                model.set(i, rows[i])
+            }
+        }
+        if (model.count > rows.length)
+            model.remove(rows.length, model.count - rows.length)
+    }
+
+    function duration(s) {
+        var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60)
+        return h > 0 ? qsTr("%1 h %2 min").arg(h).arg(m) : qsTr("%1 min").arg(m)
+    }
+    function megabytes(kb) {
+        return kb >= 1048576 ? (kb / 1048576).toFixed(1) + " GB" : Math.round(kb / 1024) + " MB"
+    }
+    function iconUrl(icon, kind) {
+        if (!icon || icon.length === 0)
+            return "image://theme/" + (kind === "android" ? "icon-m-android" : kind === "sailfish" ? "icon-m-sailfish" : "icon-m-setting")
+        return icon.charAt(0) === "/" ? "file://" + icon : "image://theme/" + icon
+    }
+    function isLocalAddress(a) {
+        return a.indexOf("127.") === 0 || a === "::1" || a.indexOf("10.") === 0 || a.indexOf("192.168.") === 0
+                || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(a) || a.indexOf("169.254.") === 0
+                || a.indexOf("fe80:") === 0 || a.indexOf("fd") === 0 || a.indexOf("fc") === 0
+    }
+
+    // One call to the helper; done(reply) only for a parsed reply. A call of the same
+    // kind that is still in flight is not repeated.
+    function call(method, args, done, failed) {
+        var key = method + (args.length ? ":" + args[0].value : "")
+        if (busy[key])
+            return
+        busy[key] = true
+        svc.typedCall(method, args, function (json) {
+            busy[key] = false
+            helperUp = true
+            helperChecked = true
+            var r
+            try { r = JSON.parse(json) } catch (e) { r = { ok: false, error: qsTr("Bad reply from the Pulse service") } }
+            done(r)
+        }, function (err) {
+            busy[key] = false
+            helperUp = false
+            helperChecked = true
+            if (failed)
+                failed(err)
+        })
+    }
+
+    function refreshBattery() {
+        call("Battery", [], function (r) {
+            batteryError = r.ok ? "" : (r.error || qsTr("Unknown error"))
+            if (!r.ok)
+                return
+            battery = r
+            syncModel(consumersModel, r.consumers, "id")
+        })
+    }
+    function refreshApps() {
+        call("Apps", [{ "type": "s", "value": appsSort }], function (r) {
+            if (!r.ok)
+                return
+            var maxMem = 1, maxCpu = 1, i
+            for (i = 0; i < r.apps.length; i++) {
+                maxMem = Math.max(maxMem, r.apps[i].memKb)
+                maxCpu = Math.max(maxCpu, r.apps[i].cpu)
+            }
+            appsInfo = { cpuPct: r.cpuPct, memUsedKb: r.memUsedKb, memTotalKb: r.memTotalKb,
+                         maxMem: maxMem, maxCpu: maxCpu }
+            syncModel(appsModel, r.apps, "id")
+        })
+    }
+    function applyNet() {
+        var r = lastNet
+        if (!r)
+            return
+        var rows = [], meta = {}, total = 0, i, j, a, c
+        for (i = 0; i < r.apps.length; i++) {
+            a = r.apps[i]
+            var n = 0
+            for (j = 0; j < a.conns.length; j++) {
+                c = a.conns[j]
+                if (hideLocal && isLocalAddress(c.raddr))
+                    continue
+                rows.push({ key: a.id + "|" + c.proto + "|" + c.raddr + "|" + c.rport + "|" + c.lport,
+                            appId: a.id, proto: c.proto, state: c.state, raddr: c.raddr,
+                            rport: c.rport, host: c.host, lport: c.lport })
+                n++
+            }
+            if (n > 0) {
+                meta[a.id] = { name: a.name, icon: a.icon, kind: a.kind, count: n }
+                total += n
+            }
+        }
+        netApps = meta
+        netConnCount = total
+        syncModel(netModel, rows, "key")
+    }
+    function refreshNetwork() {
+        call("Network", [], function (r) {
+            if (!r.ok)
+                return
+            lastNet = r
+            applyNet()
+        })
+    }
+    function applyServices() {
+        var r = lastServices
+        if (!r)
+            return
+        var f = serviceFilter.toLowerCase(), rows = [], i, s
+        for (i = 0; i < r.services.length; i++) {
+            s = r.services[i]
+            if (f.length && s.name.toLowerCase().indexOf(f) < 0 && s.desc.toLowerCase().indexOf(f) < 0)
+                continue
+            rows.push(s)
+        }
+        var rank = { addons: 0, user: 1, system: 2 }
+        rows.sort(function (a, b) {
+            if (rank[a.group] !== rank[b.group])
+                return rank[a.group] - rank[b.group]
+            if (servicesByCpu && a.cpu !== b.cpu)
+                return b.cpu - a.cpu
+            if (a.memKb !== b.memKb)
+                return b.memKb - a.memKb
+            return a.id < b.id ? -1 : 1
+        })
+        syncModel(servicesModel, rows, "id")
+    }
+    function refreshServices() {
+        call("Services", [], function (r) {
+            if (!r.ok)
+                return
+            lastServices = r
+            applyServices()
+        })
+    }
+    function refreshStartup() {
+        call("Startup", [], function (r) {
+            if (!r.ok)
+                return
+            var rows = [], i
+            for (i = 0; i < r.items.length; i++) {
+                if (showCore || r.items[i].group !== "core")
+                    rows.push(r.items[i])
+            }
+            syncModel(startupModel, rows, "id")
+        })
+    }
+
+    function refresh() {
+        if (!Qt.application.active) {
+            refreshBattery()            // the cover shows battery only
+            return
+        }
+        switch (currentTab) {
+        case 0: refreshBattery(); break
+        case 1: refreshApps(); break
+        case 2: refreshNetwork(); break
+        case 3: refreshServices(); break
+        case 4: refreshStartup(); break
+        }
+    }
+
+    function stopApp(id) {
+        call("StopApp", [{ "type": "s", "value": id }], function (r) {
+            if (!r.ok)
+                Notices.show(r.error, Notice.Short)
+            refresh()
+        }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
+    }
+    function serviceAction(id, action) {
+        call("ServiceAction", [{ "type": "s", "value": id }, { "type": "s", "value": action }], function (r) {
+            if (!r.ok)
+                Notices.show(r.error, Notice.Short)
+            refreshServices()
+        }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
+    }
+    // done(on) gets the state now in effect
+    function setStartup(id, on, done) {
+        svc.typedCall("SetStartup", [{ "type": "s", "value": id }, { "type": "b", "value": on }], function (json) {
+            var r
+            try { r = JSON.parse(json) } catch (e) { r = { ok: false, error: qsTr("Bad reply from the Pulse service") } }
+            if (!r.ok) {
+                Notices.show(r.error, Notice.Short)
+                done(!on)
+                refreshStartup()
+                return
+            }
+            done(r.on)
+            startupChanged(id, r.on)
+        }, function () {
+            Notices.show(qsTr("Pulse service is not running"), Notice.Short)
+            done(!on)
+        })
+    }
+
+    function openConsumer(id) {
+        pageStack.push(Qt.resolvedUrl("AppDetailPage.qml"), { appId: id })
+    }
+    function showEstimateInfo() {
+        pageStack.push(Qt.resolvedUrl("EstimateInfoPage.qml"))
+    }
+
+    onCurrentTabChanged: { refresh(); refreshTimer.restart() }
+    onAppsSortChanged: refreshApps()
+    onHideLocalChanged: applyNet()
+    onServicesByCpuChanged: applyServices()
+    onServiceFilterChanged: applyServices()
+    onShowCoreChanged: refreshStartup()
+
+    // Only while the app is in front: Battery every 30 s (the recorder samples once a
+    // minute), Apps every 3 s, Network and Services every 5 s, Startup every 10 s.
+    // The cover has its own 60 s timer. Nothing when closed.
+    Timer {
+        id: refreshTimer
+        interval: app.currentTab === 0 ? 30000 : app.currentTab === 1 ? 3000 : app.currentTab === 4 ? 10000 : 5000
+        repeat: true
+        triggeredOnStart: true
+        running: Qt.application.active && (!app.pageStack.currentPage || app.pageStack.currentPage === app.mainPage)
+        onTriggered: app.refresh()
+    }
+
+    cover: Component { CoverPage {} }
+
+    initialPage: Component {
+        Page {
+            id: mainPage
+            Component.onCompleted: app.mainPage = mainPage
+
+            TabView {
+                id: tabs
+                anchors.fill: parent
+                currentIndex: 0
+                onCurrentIndexChanged: app.currentTab = currentIndex
+
+                header: TabBar { model: tabModel }
+                model: [batteryTab, appsTab, networkTab, servicesTab, startupTab]
+
+                Component { id: batteryTab; BatteryTab { topMargin: tabs.tabBarHeight } }
+                Component { id: appsTab; AppsTab { topMargin: tabs.tabBarHeight } }
+                Component { id: networkTab; NetworkTab { topMargin: tabs.tabBarHeight } }
+                Component { id: servicesTab; ServicesTab { topMargin: tabs.tabBarHeight } }
+                Component { id: startupTab; StartupTab { topMargin: tabs.tabBarHeight } }
+            }
+
+            ListModel {
+                id: tabModel
+                ListElement { title: "Battery"; icon: "image://theme/icon-m-battery" }
+                ListElement { title: "Apps"; icon: "image://theme/icon-m-events" }
+                ListElement { title: "Network"; icon: "image://theme/icon-m-data-traffic" }
+                ListElement { title: "Services"; icon: "image://theme/icon-m-setting" }
+                ListElement { title: "Startup"; icon: "image://theme/icon-m-reboot" }
+            }
+        }
+    }
+}

@@ -1,0 +1,86 @@
+# Pulse - battery use, running apps and network for Sailfish OS
+
+**Made for Jolla phones running Sailfish OS.** Tested on the Jolla Phone (2026) with Sailfish OS 5.2 and Android App Support (Android 15).
+
+## What it does for you
+
+Android phones can tell you which apps used your battery since the last charge. Sailfish OS cannot, and it also has no task manager. Pulse adds both, in one app that looks and feels like it came with the phone.
+
+- **Battery**: how long you have been on battery, a curve of the battery level with the times the screen was on, and a ranking of what used the charge since you unplugged: each Sailfish and Android app, the screen, and standby. Tap an app to see its screen-on and background time and stop it.
+- **Apps**: every running Sailfish and Android app with its real icon, processor and memory use, heaviest first. Tap to stop one, with a few seconds to undo.
+- **Network**: which app is connected where right now, with web addresses shown as names.
+- **Services**: what runs in the background, with restart and stop for the ones that are safe to touch. Core parts of the system are locked.
+- **Startup**: switch background services and Android apps on or off at boot.
+- **Cover**: when Pulse is minimized, its cover shows the battery level, the current drain and the top three battery users.
+
+Pulse only refreshes while it is open. The small recorder that collects the battery data in the background costs about 0.04% of one processor core.
+
+## Install
+
+You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
+
+```sh
+cd ~/Downloads
+curl -LO https://github.com/Bigisoft/sfpulse/releases/latest/download/sfpulse-aarch64.tar.gz
+tar xzf sfpulse-aarch64.tar.gz && chmod 700 sfpulse
+devel-su sh sfpulse/install.sh "$PWD/sfpulse"
+```
+
+`devel-su` asks for your root password. Open **Pulse** from the app grid. The battery ranking fills in as you use the phone and starts over each time you unplug after charging, like on Android.
+
+## How it works (technical)
+
+Two parts: a root helper service and a Silica QML app talking to it over D-Bus.
+
+### Helper (`helper/`, Go, static linux/arm64, `sfpulse.service`)
+
+Runs as root (it needs every process's `/proc` data, socket ownership and systemd control) and exports `org.sfpulse` at `/org/sfpulse` on the **user's session bus**, so the unsandboxed app can call it. Every reply is a JSON string with every field present and stable types (see `DESIGN.md`, section 12).
+
+- **Battery recorder**: once a minute it reads `/sys/class/power_supply/battery` (`status`, `capacity`, `current_now`, `charge_counter`), the display state from mce, and per-process CPU time from `/proc/*/stat`. Each interval's drain is split into:
+  - **Standby**: the screen-off idle current, learned from clean screen-off minutes (40 mA until learned);
+  - **Screen**: the extra current with the screen on (150 mA until learned);
+  - **apps**: the remainder, in proportion to the CPU time each app used.
+  - Time asleep is counted at 8 mA. Used charge is rescaled to the 1% level counter once 2% has been used.
+  - A session starts when the phone is unplugged after charging. The current and previous session, a level curve (one point per 5 minutes) and screen-on spans are kept in `/var/lib/sfpulse/battery.json`.
+  - It is an **estimate**, like Android's own: radio and GPS drain land with the app that was busy, or in Standby.
+- **Grouping processes into apps**: Android processes are recognised by the App Support cgroup and named by package (labels and icons from App Support's `apkd_launcher_*.desktop` entries); Sailfish apps by their `.desktop` entries; the rest is "Sailfish OS".
+- **Apps**: CPU from deltas between calls, memory shared-page aware (from `smaps_rollup`, at most once a minute per process). Stopping: SIGTERM for Sailfish apps, `am force-stop` through `appsupport-attach` for Android apps. The home screen, Pulse itself, Android system components, the notification bridge companion and microG are protected and never stopped.
+- **Network**: `/proc/net/{tcp,tcp6,udp,udp6}` (listening sockets skipped), socket inodes matched to processes through `/proc/*/fd`. Reverse DNS runs in the background with a cache and never delays a reply.
+- **Services**: running system and user units with their main process's CPU and memory. Only our own add-ons and a short list of harmless units can be restarted or stopped; everything else is locked, and the helper itself refuses locked units whatever the app asks.
+- **Startup**: systemd `enable`/`disable` for the unlocked units. For Android apps, "start at boot" means their `BOOT_COMPLETED` and `LOCKED_BOOT_COMPLETED` receivers: turning it off disables exactly those receivers in Android's package manager (it survives reboots and app updates); turning it on re-enables only the ones Pulse disabled, remembered in `/var/lib/sfpulse/android-boot.json`.
+
+### App (`app/qml/`, Silica, Qt 5.6)
+
+One page with a five-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as Jolla's own Clock and Phone apps use), detail pages on the page stack, a battery chart drawn with `Canvas`, list models patched in place by id so scrolling and running undo timers survive refreshes, and Sailfish remorse timers instead of confirmation dialogs. Colours come only from `Theme`, so light and dark ambiences both work. `DESIGN.md` has the full design.
+
+### Requirements
+
+- Sailfish OS 5.x on aarch64. Root (Developer mode).
+- Android App Support for the Android parts; without it Pulse shows the Sailfish side only.
+- The battery split needs `current_now` and `charge_counter` in `/sys/class/power_supply/battery` (present on the Jolla Phone 2026).
+
+### Build from source
+
+```sh
+cd helper
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o sfpulse .
+```
+
+To install your build, put `helper/sfpulse`, `helper/sfpulse.service`, `app/sfpulse.desktop`, `app/icon.png`, all of `app/qml/*.qml` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
+
+## Uninstall
+
+As root (`devel-su`):
+
+```sh
+systemctl disable --now sfpulse
+rm /usr/local/bin/sfpulse /etc/systemd/system/sfpulse.service /usr/share/applications/sfpulse.desktop
+rm -r /usr/share/sfpulse /var/lib/sfpulse
+systemctl daemon-reload
+```
+
+Android apps whose start at boot you turned off stay off: turn them back on in Pulse before uninstalling.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Not affiliated with Jolla.
