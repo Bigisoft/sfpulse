@@ -62,7 +62,7 @@ Runs as root (it needs every process's `/proc` data, socket ownership and system
 
 ### App (`app/qml/`, Silica, Qt 5.6)
 
-One page with a six-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as Jolla's own Clock and Phone apps use), detail pages on the page stack, a battery chart drawn with `Canvas`, list models patched in place by id so scrolling and running undo timers survive refreshes, and Sailfish remorse timers instead of confirmation dialogs. Colours come only from `Theme`, so light and dark ambiences both work. `DESIGN.md` has the full design.
+One page with a six-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as Jolla's own Clock and Phone apps use), detail pages on the page stack, a battery chart drawn with `Canvas`, list models patched in place by id so scrolling and running undo timers survive refreshes, and an undo countdown bar (`ConfirmBar.qml`, in the style of Sailfish remorse timers) instead of confirmation dialogs. Colours come only from `Theme`, so light and dark ambiences both work. `DESIGN.md` has the full design.
 
 ### Requirements
 
@@ -85,7 +85,7 @@ Technical: the user timer `sfpulse-update.timer` (enabled for all users with `sy
 
 Long-press **Pulse** in the app grid and tap the **X**, or in the Terminal: `devel-su pkcon remove sfpulse`. This stops the helper and removes the app and its battery history.
 
-Android apps whose start at boot you turned off stay off: turn them back on in Pulse before uninstalling.
+Android apps whose start at boot you turned off are turned back on during the removal. If Android App Support is not running at that moment, a small App Support start hook (`/etc/appsupport.conf.d/init/prepare-post-hook.d/49-sfpulse-restore-boot.sh`) is left behind: it turns them on at the next start of Android support and then deletes itself. The log is in `journalctl -t sfpulse`.
 ## License
 
 MIT, see [LICENSE](LICENSE). Not affiliated with Jolla.

@@ -2,6 +2,9 @@
 Description=Task manager and battery use recorder (sfpulse)
 After=mce.service user@100000.service
 Wants=user@100000.service
+# a start that keeps failing is given up after a few minutes, not retried forever
+StartLimitIntervalSec=300
+StartLimitBurst=20
 
 [Service]
 ExecStart=/usr/bin/sfpulse

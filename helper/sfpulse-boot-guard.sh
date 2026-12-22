@@ -7,10 +7,15 @@
 # whose "Allow to start at boot" switch is off in Pulse, before Android sends
 # its boot broadcasts (see helper/bootguard.go).
 #
-# It runs in the background and always succeeds, so it can neither delay nor
-# fail App Support's start. Results: /var/lib/sfpulse/android-boot-guard.json
-# and the journal of appsupport-prepare@<instance>.service.
+# It runs detached in the background with no inherited input or output and
+# always succeeds, so it can neither delay nor fail App Support's start.
+# Results: /var/lib/sfpulse/android-boot-guard.json and the journal
+# (journalctl -t sfpulse).
 
 [ -x /usr/bin/sfpulse ] || exit 0
-/usr/bin/sfpulse boot-guard "$INSTANCE_NAME" </dev/null &
+if command -v setsid >/dev/null 2>&1; then
+    setsid /usr/bin/sfpulse boot-guard "$INSTANCE_NAME" </dev/null >/dev/null 2>&1 &
+else
+    /usr/bin/sfpulse boot-guard "$INSTANCE_NAME" </dev/null >/dev/null 2>&1 &
+fi
 exit 0

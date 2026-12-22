@@ -85,6 +85,16 @@ if [ "$1" -eq 0 ]; then
 fi
 if [ "$1" -eq 0 ]; then
     systemctl disable --now sfpulse >/dev/null 2>&1 || :
+    # turn the Android boot receivers Pulse turned off back on; bounded, and
+    # when App Support is not running it leaves a hook that does it at the
+    # next App Support start (log: journalctl -t sfpulse)
+    if [ -x /usr/bin/sfpulse ]; then
+        if timeout 1 true >/dev/null 2>&1; then
+            timeout 150 /usr/bin/sfpulse restore-boot </dev/null >/dev/null 2>&1 || :
+        else
+            /usr/bin/sfpulse restore-boot </dev/null >/dev/null 2>&1 || :
+        fi
+    fi
 fi
 
 %postun

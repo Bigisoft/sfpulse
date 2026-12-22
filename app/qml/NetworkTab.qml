@@ -64,6 +64,7 @@ TabItem {
                 anchors { left: secIcon.right; leftMargin: Theme.paddingMedium; verticalCenter: parent.verticalCenter }
                 width: Math.min(implicitWidth, parent.width - x - bubble.width - badge.width - Theme.horizontalPageMargin - 2 * Theme.paddingMedium)
                 text: parent.meta.name
+                textFormat: Text.PlainText
                 color: Theme.highlightColor
                 truncationMode: TruncationMode.Fade
             }
@@ -111,6 +112,7 @@ TabItem {
                         width: parent.width - protoLabel.width - Theme.paddingMedium
                         text: (row.named ? model.host : (model.raddr.indexOf(":") >= 0 ? "[" + model.raddr + "]" : model.raddr))
                               + ":" + model.rport
+                        textFormat: Text.PlainText
                         truncationMode: TruncationMode.Fade
                         font.pixelSize: Theme.fontSizeSmall
                         color: row.highlighted ? Theme.highlightColor : Theme.primaryColor
@@ -128,6 +130,7 @@ TabItem {
                     truncationMode: TruncationMode.Fade
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: row.highlighted ? Theme.secondaryHighlightColor : Theme.secondaryColor
+                    textFormat: Text.PlainText
                     text: {
                         var parts = []
                         if (row.named)

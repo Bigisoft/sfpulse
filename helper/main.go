@@ -30,13 +30,9 @@ import (
 )
 
 const (
-	sessionAddr = "unix:path=/run/user/100000/dbus/user_bus_socket"
-	svcName     = "org.sfpulse"
-	svcPath     = "/org/sfpulse"
-	stateDir    = "/var/lib/sfpulse"
-	userName    = "defaultuser"
-	userUID     = 100000
-	userRuntime = "/run/user/100000"
+	svcName  = "org.sfpulse"
+	svcPath  = "/org/sfpulse"
+	stateDir = "/var/lib/sfpulse"
 )
 
 type helper struct {
@@ -241,6 +237,13 @@ func main() {
 		bootGuardMain(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "restore-boot" {
+		// Run when the package is removed: turns back on the Android boot
+		// receivers that were turned off here (see bootrestore.go).
+		restoreBootMain()
+		return
+	}
+	detectSessionUser()
 	ix := newAppIndex()
 	if len(os.Args) > 1 && os.Args[1] == "bench" {
 		// Measures the cost of the once-a-minute process scan; changes nothing.

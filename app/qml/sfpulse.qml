@@ -82,6 +82,11 @@ ApplicationWindow {
         var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60)
         return h > 0 ? qsTr("%1 h %2 min").arg(h).arg(m) : qsTr("%1 min").arg(m)
     }
+    // for Silica items that have no textFormat (switches, page headers,
+    // notices): without a "<" an app's name cannot become rich text
+    function plain(s) {
+        return String(s === undefined || s === null ? "" : s).replace(/</g, "\u2039")
+    }
     function megabytes(kb) {
         return kb >= 1048576 ? (kb / 1048576).toFixed(1) + " GB" : Math.round(kb / 1024) + " MB"
     }
@@ -260,23 +265,23 @@ ApplicationWindow {
     }
 
     function stopApp(id) {
-        // the row's remorse leaves its content hidden: take the row away now
-        // instead of waiting for the app to finish closing
+        // take the row away now instead of waiting for the app to finish closing
         stoppedAt[id] = Date.now()
         for (var i = appsModel.count - 1; i >= 0; i--) {
             var a = appsModel.get(i)
             if (a.id === id || (id === "a:*" && a.id.indexOf("a:") === 0 && !a.locked))
                 appsModel.remove(i)
-        }        call("StopApp", [{ "type": "s", "value": id }], function (r) {
+        }
+        call("StopApp", [{ "type": "s", "value": id }], function (r) {
             if (!r.ok)
-                Notices.show(r.error, Notice.Short)
+                Notices.show(plain(r.error), Notice.Short)
             refresh()
         }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
     }
     function serviceAction(id, action) {
         call("ServiceAction", [{ "type": "s", "value": id }, { "type": "s", "value": action }], function (r) {
             if (!r.ok)
-                Notices.show(r.error, Notice.Short)
+                Notices.show(plain(r.error), Notice.Short)
             refreshServices()
         }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
     }
@@ -286,7 +291,7 @@ ApplicationWindow {
             var r
             try { r = JSON.parse(json) } catch (e) { r = { ok: false, error: qsTr("Bad reply from the Pulse service") } }
             if (!r.ok) {
-                Notices.show(r.error, Notice.Short)
+                Notices.show(plain(r.error), Notice.Short)
                 done(!on)
                 refreshStartup()
                 return
@@ -299,6 +304,15 @@ ApplicationWindow {
         })
     }
 
+    // asks with a countdown bar on the main page ("tap to undo"), then runs
+    // fn(args...); fn must be one of the app's functions (see ConfirmBar.qml)
+    function confirm(text, fn, args) {
+        if (mainPage && mainPage.confirmBar)
+            mainPage.confirmBar.show(text, fn, args)
+        else
+            fn.apply(null, args === undefined ? [] : args)
+    }
+
     function openConsumer(id) {
         pageStack.push(Qt.resolvedUrl("AppDetailPage.qml"), { appId: id })
     }
@@ -306,7 +320,13 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("EstimateInfoPage.qml"))
     }
 
-    onCurrentTabChanged: { refresh(); refreshTimer.restart() }
+    onCurrentTabChanged: {
+        // an action still counting down belongs to the tab just left: run it now
+        if (mainPage && mainPage.confirmBar)
+            mainPage.confirmBar.finish()
+        refresh()
+        refreshTimer.restart()
+    }
     onAppsSortChanged: refreshApps()
     onHideLocalChanged: applyNet()
     onServicesByCpuChanged: applyServices()
@@ -330,7 +350,10 @@ ApplicationWindow {
     initialPage: Component {
         Page {
             id: mainPage
+            property alias confirmBar: undoBar
             Component.onCompleted: app.mainPage = mainPage
+
+            ConfirmBar { id: undoBar; pageActive: mainPage.status === PageStatus.Active }
 
             TabView {
                 id: tabs
@@ -357,6 +380,7 @@ ApplicationWindow {
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.fontSizeSmall
                             color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            textFormat: Text.PlainText
                             text: "Version " + updateAvail.value + " is available. Tap to open the download page."
                         }
                     }

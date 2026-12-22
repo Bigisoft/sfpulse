@@ -2,18 +2,25 @@ package main
 
 import (
 	"bufio"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
-const (
-	appsDir     = "/usr/share/applications"
-	userAppsDir = "/home/" + userName + "/.local/share/applications" // Android launchers live here
-	androidData = "/home/.appsupport/instance/" + userName + "/data/app"
-)
+const appsDir = "/usr/share/applications"
+
+// the user's own launchers (Android launchers may live here) and the
+// installed Android packages
+func userAppsDir() string { return "/home/" + userName + "/.local/share/applications" }
+func androidData() string { return "/home/.appsupport/instance/" + userName + "/data/app" }
+
+// maxDesktopSize caps what is read of one .desktop file.
+const maxDesktopSize = 1 << 20
 
 // Group ids that are not apps.
 const (
@@ -75,25 +82,49 @@ func (ix *appIndex) refresh(force bool) {
 		return
 	}
 	ix.checked = time.Now()
-	d, u := modTime(appsDir), modTime(userAppsDir)
+	d, u := modTime(appsDir), modTime(userAppsDir())
 	if force || !d.Equal(ix.dirStamp) || !u.Equal(ix.userStamp) {
 		ix.dirStamp, ix.userStamp = d, u
 		ix.loadDesktop()
 	}
-	if d := modTime(androidData); force || !d.Equal(ix.dataStamp) {
+	if d := modTime(androidData()); force || !d.Equal(ix.dataStamp) {
 		ix.dataStamp = d
 		ix.loadThirdParty()
 	}
 }
 
-func parseDesktop(path string) map[string]string {
-	f, err := os.Open(path)
+// openRegular opens a file for reading only if it is a regular file. The
+// helper runs as root and also reads the user's own directory, where a FIFO
+// would block the open or read forever and a symlink could point anywhere:
+// O_NONBLOCK keeps the open from waiting, noFollow refuses a symlink, and
+// anything that is not a regular file is skipped.
+func openRegular(path string, noFollow bool) (*os.File, error) {
+	flags := syscall.O_RDONLY | syscall.O_NONBLOCK | syscall.O_CLOEXEC
+	if noFollow {
+		flags |= syscall.O_NOFOLLOW
+	}
+	fd, err := syscall.Open(path, flags, 0)
+	if err != nil {
+		return nil, err
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	return os.NewFile(uintptr(fd), path), nil
+}
+
+// parseDesktop reads the [Desktop Entry] keys of a .desktop file. Files in
+// the user's directory are not followed through symlinks.
+func parseDesktop(path string, noFollow bool) map[string]string {
+	f, err := openRegular(path, noFollow)
 	if err != nil {
 		return nil
 	}
 	defer f.Close()
 	kv := map[string]string{}
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.LimitReader(f, maxDesktopSize))
 	inMain := false
 	for sc.Scan() {
 		l := strings.TrimSpace(sc.Text())
@@ -160,10 +191,11 @@ func (ix *appIndex) loadDesktop() {
 	ix.sfByID = map[string]*sfApp{}
 	ix.android = map[string]appMeta{}
 	files, _ := filepath.Glob(filepath.Join(appsDir, "*.desktop"))
-	local, _ := filepath.Glob(filepath.Join(userAppsDir, "*.desktop"))
+	nSystem := len(files)
+	local, _ := filepath.Glob(filepath.Join(userAppsDir(), "*.desktop"))
 	files = append(files, local...)
-	for _, p := range files {
-		kv := parseDesktop(p)
+	for i, p := range files {
+		kv := parseDesktop(p, i >= nSystem)
 		if kv == nil {
 			continue
 		}
@@ -191,7 +223,7 @@ func (ix *appIndex) loadDesktop() {
 
 func (ix *appIndex) loadThirdParty() {
 	tp := map[string]bool{}
-	dirs, _ := filepath.Glob(filepath.Join(androidData, "*", "*"))
+	dirs, _ := filepath.Glob(filepath.Join(androidData(), "*", "*"))
 	for _, d := range dirs {
 		name := filepath.Base(d)
 		if i := strings.IndexByte(name, '-'); i > 0 {

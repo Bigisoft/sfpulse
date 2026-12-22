@@ -79,7 +79,7 @@ TabItem {
                         text: qsTr("Restart")
                         onClicked: {
                             var id = model.id
-                            Remorse.popupAction(app.mainPage, qsTr("Restarting %1").arg(model.name), function () { app.serviceAction(id, "restart") })
+                            app.confirm(qsTr("Restarting %1").arg(model.name), app.serviceAction, [id, "restart"])
                         }
                     }
                     MenuItem {
@@ -87,7 +87,7 @@ TabItem {
                         text: qsTr("Stop")
                         onClicked: {
                             var id = model.id
-                            Remorse.popupAction(app.mainPage, qsTr("Stopping %1").arg(model.name), function () { app.serviceAction(id, "stop") })
+                            app.confirm(qsTr("Stopping %1").arg(model.name), app.serviceAction, [id, "stop"])
                         }
                     }
                     MenuLabel { visible: model.locked; text: qsTr("Core service, cannot be stopped") }

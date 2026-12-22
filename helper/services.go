@@ -216,21 +216,25 @@ type bootUnit struct {
 	scope, unit, name, icon, group string
 }
 
-var bootUnits = []bootUnit{
-	{"system", "sftorch.service", "Flashlight", "icon-m-flashlight", "addons"},
-	{"system", "sfalarmkeys.service", "Alarm keys", "icon-m-alarm", "addons"},
-	{"system", "sfbridge.service", "Notification bridge", "icon-m-notifications", "addons"},
-	{"user", "sfeq.service", "Equalizer", "icon-m-levels", "addons"},
-	{"user", "sfwallhaven.service", "Wallpapers", "icon-m-image", "addons"},
-	{"system", "sshd.socket", "SSH", "icon-m-developer-mode", "extras"},
-	{"system", "connman.service", "Connection manager", "icon-m-wlan", "core"},
-	{"system", "ofono.service", "Mobile network", "icon-m-mobile-network", "core"},
-	{"system", "mce.service", "Mode control", "icon-m-diagnostic", "core"},
-	{"system", "dsme.service", "Device state", "icon-m-device-lock", "core"},
-	{"system", "bluetooth.service", "Bluetooth", "icon-m-bluetooth", "core"},
-	{"system", "appsupport@" + userName + ".service", "Android App Support", "icon-m-android", "core"},
-	{"user", "lipstick.service", "Home screen", "icon-m-home", "core"},
-	{"user", "pulseaudio.service", "Sound", "icon-m-speaker", "core"},
+// bootUnits are the units the Startup tab shows; only the non-core ones can
+// be switched. SSH is deliberately not here: whether sshd starts is never
+// changed by this helper, which answers anyone on the user's session bus.
+func bootUnits() []bootUnit {
+	return []bootUnit{
+		{"system", "sftorch.service", "Flashlight", "icon-m-flashlight", "addons"},
+		{"system", "sfalarmkeys.service", "Alarm keys", "icon-m-alarm", "addons"},
+		{"system", "sfbridge.service", "Notification bridge", "icon-m-notifications", "addons"},
+		{"user", "sfeq.service", "Equalizer", "icon-m-levels", "addons"},
+		{"user", "sfwallhaven.service", "Wallpapers", "icon-m-image", "addons"},
+		{"system", "connman.service", "Connection manager", "icon-m-wlan", "core"},
+		{"system", "ofono.service", "Mobile network", "icon-m-mobile-network", "core"},
+		{"system", "mce.service", "Mode control", "icon-m-diagnostic", "core"},
+		{"system", "dsme.service", "Device state", "icon-m-device-lock", "core"},
+		{"system", "bluetooth.service", "Bluetooth", "icon-m-bluetooth", "core"},
+		{"system", "appsupport@" + userName + ".service", "Android App Support", "icon-m-android", "core"},
+		{"user", "lipstick.service", "Home screen", "icon-m-home", "core"},
+		{"user", "pulseaudio.service", "Sound", "icon-m-speaker", "core"},
+	}
 }
 
 func unitFileExists(scope, unit string) bool {
@@ -280,9 +284,9 @@ func (h *helper) unitEnabled(scope, unit string) (state string, on bool) {
 }
 
 func findBootUnit(scope, unit string) *bootUnit {
-	for i := range bootUnits {
-		if bootUnits[i].scope == scope && bootUnits[i].unit == unit {
-			return &bootUnits[i]
+	for _, b := range bootUnits() {
+		if b.scope == scope && b.unit == unit {
+			return &b
 		}
 	}
 	return nil
@@ -291,7 +295,7 @@ func findBootUnit(scope, unit string) *bootUnit {
 func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 	rep := startupReplyJSON{OK: true, Items: []startupJSON{}}
 	var core []startupJSON
-	for _, b := range bootUnits {
+	for _, b := range bootUnits() {
 		if !unitFileExists(b.scope, b.unit) {
 			continue
 		}
@@ -331,16 +335,41 @@ func (h *helper) setUnitStartup(scope, unit string, on bool) (bool, error) {
 	log.Printf("%s %s:%s at boot", verb, scope, unit)
 	var out string
 	var err error
-	if scope == "user" {
+	if scope == "user" && on && b.group == "addons" {
+		// the add-ons' packages enable their user services for every user
+		// (systemctl --global enable); switching one back on does the same,
+		// so the state matches what the package set up and what its
+		// uninstall takes away, and drops a per-user link from older versions
+		out, err = run(30*time.Second, "/usr/bin/systemctl", "--global", "enable", unit)
+		if err == nil {
+			_, _ = runUser(30*time.Second, "systemctl", "--user", "disable", unit)
+			_, _ = runUser(30*time.Second, "systemctl", "--user", "daemon-reload")
+		}
+	} else if scope == "user" {
 		out, err = runUser(30*time.Second, "systemctl", "--user", verb, unit)
 		if err == nil && !on {
-			// install scripts may also link the unit from the vendor directory
+			// "systemctl --user disable" only removes the user's own links. A
+			// unit enabled for every user (systemctl --global enable, links in
+			// /etc/systemd/user) needs --global disable, as root.
+			if globallyEnabled(unit) {
+				out, err = run(30*time.Second, "/usr/bin/systemctl", "--global", "disable", unit)
+			}
+		}
+		if err == nil && !on {
+			// a package may also ship a wants link in the vendor directory,
+			// which no disable removes (a package update brings it back)
 			links, _ := filepath.Glob("/usr/lib/systemd/user/*.wants/" + unit)
 			for _, l := range links {
 				if t, e := os.Readlink(l); e == nil && filepath.Base(t) == unit {
-					_ = os.Remove(l)
+					if e := os.Remove(l); e != nil {
+						log.Printf("remove %s: %v", l, e)
+					} else {
+						log.Printf("removed the package's link %s", l)
+					}
 				}
 			}
+		}
+		if !on {
 			_, _ = runUser(30*time.Second, "systemctl", "--user", "daemon-reload")
 		}
 	} else {
@@ -349,6 +378,21 @@ func (h *helper) setUnitStartup(scope, unit string, on bool) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s failed: %s", verb, strings.TrimSpace(out))
 	}
-	_, now := h.unitEnabled(scope, unit)
+	state, now := h.unitEnabled(scope, unit)
+	if !on && now {
+		// say so rather than pretend: e.g. a unit without an install section
+		// that something else pulls in, or a link we could not remove
+		return now, fmt.Errorf("%s still starts at boot (%s)", unitBase(unit), state)
+	}
 	return now, nil
+}
+
+// globallyEnabled tells whether a user unit is enabled for every user.
+func globallyEnabled(unit string) bool {
+	out, _ := run(15*time.Second, "/usr/bin/systemctl", "--global", "is-enabled", unit)
+	first := strings.TrimSpace(out)
+	if i := strings.IndexByte(first, '\n'); i >= 0 {
+		first = strings.TrimSpace(first[:i])
+	}
+	return first == "enabled"
 }

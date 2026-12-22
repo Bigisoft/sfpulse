@@ -54,8 +54,8 @@ TabItem {
 
         delegate: IconTextSwitch {
             id: sw
-            text: model.name
-            description: model.locked ? qsTr("Required by the system") : model.desc
+            text: app.plain(model.name)
+            description: model.locked ? qsTr("Required by the system") : app.plain(model.desc)
             icon.source: app.iconUrl(model.icon, model.kind === "android" ? "android" : "system")
             icon.width: Theme.iconSizeMedium
             icon.height: Theme.iconSizeMedium
@@ -66,17 +66,11 @@ TabItem {
                 if (busy)
                     return
                 var id = model.id, want = !model.on
-                var apply = function () {
-                    sw.busy = true
-                    app.setStartup(id, want, function (now) {
-                        sw.busy = false
-                        root.setRow(id, now)
-                    })
-                }
-                if (id === "system:sshd.socket" && !want)
-                    Remorse.popupAction(app.mainPage, qsTr("Disabling SSH at boot"), apply)
-                else
-                    apply()
+                sw.busy = true
+                app.setStartup(id, want, function (now) {
+                    sw.busy = false
+                    root.setRow(id, now)
+                })
             }
         }
 

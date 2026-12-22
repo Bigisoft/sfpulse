@@ -130,6 +130,7 @@ func runStdin(timeout time.Duration, stdin string, name string, args ...string) 
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
 	cmd.Stdin = strings.NewReader(stdin)
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -284,6 +285,7 @@ func runBootGuard(trigger, instance string, disabled map[string][]string) bool {
 // bootGuardMain is "sfpulse boot-guard [instance]", run by the App Support
 // hook script. It never fails: a hook must not disturb App Support's start.
 func bootGuardMain(args []string) {
+	logToJournal() // the hook gives it no output to write to
 	instance := ""
 	if len(args) > 0 {
 		instance = args[0]

@@ -43,6 +43,13 @@ type bootStore struct {
 }
 
 type bootMgr struct {
+	// op lets one change run at a time: hold() and set() both read the
+	// remembered receivers, run the package manager and write them back, and
+	// interleaved they could undo the user's switch (hold disabling what set
+	// just turned on). It is held across the package manager calls, which is
+	// fine: it guards nothing else, mu stays free for the replies, and
+	// neither path takes op again while holding it.
+	op      sync.Mutex
 	mu      sync.Mutex
 	store   bootStore
 	enabled map[string][]string // package -> enabled boot receivers (third-party packages only)
@@ -150,6 +157,8 @@ func (m *bootMgr) holdLoop() {
 }
 
 func (m *bootMgr) hold() {
+	m.op.Lock()
+	defer m.op.Unlock()
 	m.mu.Lock()
 	empty := len(m.store.Disabled) == 0
 	m.mu.Unlock()
@@ -333,6 +342,8 @@ func (m *bootMgr) set(pkg string, on bool) (bool, error) {
 	if !pkgRe.MatchString(pkg) || !m.ix()[pkg] {
 		return false, fmt.Errorf("not an installed app")
 	}
+	m.op.Lock()
+	defer m.op.Unlock()
 	if err := m.refreshNow(); err != nil {
 		return false, err
 	}

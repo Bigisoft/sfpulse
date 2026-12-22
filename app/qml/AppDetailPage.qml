@@ -28,6 +28,8 @@ Page {
     }
     Component.onCompleted: load()
 
+    ConfirmBar { id: undoBar; pageActive: page.status === PageStatus.Active }
+
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: col.height + Theme.paddingLarge
@@ -38,8 +40,8 @@ Page {
             spacing: Theme.paddingMedium
 
             PageHeader {
-                title: page.d ? page.d.name : ""
-                description: page.d && !page.special ? page.d.desc : ""
+                title: page.d ? app.plain(page.d.name) : ""
+                description: page.d && !page.special ? app.plain(page.d.desc) : ""
             }
 
             Item {
@@ -199,9 +201,11 @@ Page {
                 text: qsTr("Stop")
                 onClicked: {
                     var id = page.appId
-                    Remorse.popupAction(page, qsTr("Stopping %1").arg(page.d.name), function () {
+                    undoBar.show(qsTr("Stopping %1").arg(page.d.name), function () {
                         app.stopApp(id)
-                        pageStack.pop()
+                        // not when the action runs because the page is being left
+                        if (pageStack.currentPage === page && !pageStack.busy)
+                            pageStack.pop()
                     })
                 }
             }

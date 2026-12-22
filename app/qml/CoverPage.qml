@@ -48,6 +48,7 @@ CoverBackground {
                         truncationMode: TruncationMode.Fade
                         font.pixelSize: Theme.fontSizeExtraSmall
                         text: modelData.name
+                        textFormat: Text.PlainText
                     }
                     Label {
                         id: v

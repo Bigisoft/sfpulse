@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"os/exec"
@@ -130,6 +131,84 @@ func numCPU() int {
 	return n
 }
 
+// ---------- the phone's user ----------
+
+// The user whose session bus the app talks to. Sailfish's device owner is
+// defaultuser, uid 100000; detectSessionUser replaces these with the owner of
+// the seat0 session when there is one.
+var (
+	userName    = "defaultuser"
+	userUID     = uint32(100000)
+	userRuntime = "/run/user/100000"
+	sessionAddr = "unix:path=/run/user/100000/dbus/user_bus_socket"
+)
+
+var userNameRe = regexp.MustCompile(`^[a-z_][a-z0-9_.-]*$`)
+
+// detectSessionUser is called once at service start. Early at boot there
+// may be no session yet: then the name of uid 100000 from /etc/passwd, else
+// the defaults above.
+func detectSessionUser() {
+	name, uid := "", uint32(0)
+	if out, err := run(5*time.Second, "loginctl", "list-sessions", "--no-legend"); err == nil {
+		name, uid = seat0User(out)
+	}
+	if name == "" {
+		name, uid = passwdName(readTrimRaw("/etc/passwd"), 100000), 100000
+	}
+	if name == "" {
+		return
+	}
+	userName, userUID = name, uid
+	userRuntime = fmt.Sprintf("/run/user/%d", uid)
+	sessionAddr = "unix:path=" + userRuntime + "/dbus/user_bus_socket"
+	if name != "defaultuser" || uid != 100000 {
+		log.Printf("session user: %s (%d)", name, uid)
+	}
+}
+
+// seat0User picks the user of the seat0 session from "loginctl
+// list-sessions --no-legend" (SESSION UID USER SEAT ...). Only regular users
+// (uid 100000 and up) count; with more than one of them nothing is picked.
+func seat0User(out string) (string, uint32) {
+	name, uid := "", uint32(0)
+	for _, l := range strings.Split(out, "\n") {
+		fs := strings.Fields(l)
+		if len(fs) < 4 || fs[3] != "seat0" {
+			continue
+		}
+		u, err := strconv.ParseUint(fs[1], 10, 32)
+		if err != nil || u < 100000 || !userNameRe.MatchString(fs[2]) {
+			continue
+		}
+		if name != "" && (fs[2] != name || uint32(u) != uid) {
+			return "", 0
+		}
+		name, uid = fs[2], uint32(u)
+	}
+	return name, uid
+}
+
+// passwdName returns the name of a uid from the text of /etc/passwd.
+func passwdName(passwd string, uid int) string {
+	want := strconv.Itoa(uid)
+	for _, l := range strings.Split(passwd, "\n") {
+		fs := strings.Split(l, ":")
+		if len(fs) > 2 && fs[2] == want && userNameRe.MatchString(fs[0]) {
+			return fs[0]
+		}
+	}
+	return ""
+}
+
+func readTrimRaw(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 // ---------- commands ----------
 
 // run executes a command without a shell and returns its combined output.
@@ -138,6 +217,7 @@ func run(timeout time.Duration, name string, args ...string) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	cmd.WaitDelay = 2 * time.Second // a leftover grandchild holding the pipe must not block us
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -165,6 +245,7 @@ func runUser(timeout time.Duration, args ...string) (string, error) {
 		" PATH=/usr/bin:/bin LANG=C; exec " + strings.Join(args, " ")
 	cmd := exec.CommandContext(ctx, "/bin/su", userName, "-s", "/bin/sh", "-c", line)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
+	cmd.WaitDelay = 2 * time.Second
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out

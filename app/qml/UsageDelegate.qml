@@ -57,6 +57,7 @@ ListItem {
                 width: Math.min(implicitWidth, parent.width - valueLabel.width - badge.width - lock.width
                                 - 3 * Theme.paddingMedium)
                 text: item.title
+                textFormat: Text.PlainText
                 truncationMode: TruncationMode.Fade
                 color: item.highlighted ? Theme.highlightColor : Theme.primaryColor
             }
@@ -102,6 +103,7 @@ ListItem {
         Label {
             width: parent.width
             text: item.subtitle
+            textFormat: Text.PlainText
             visible: text.length > 0
             truncationMode: TruncationMode.Fade
             font.pixelSize: Theme.fontSizeExtraSmall

@@ -13,7 +13,7 @@ This is the design only. The QML skeleton in `design/` was loaded on the phone a
 | QtQuick.Shapes | Not installed (it needs Qt 5.10). Charts are drawn with `Canvas`. |
 | QtGraphicalEffects | Installed, but not needed. Silica's `OpacityRampEffect`, `Theme.rgba()` and `HighlightImage` cover everything. |
 | D-Bus | `Nemo.DBus 2.0` `DBusInterface.typedCall(method, args, ok, err)`, same as sftorch / sfeq. A missing service calls `err` with `org.freedesktop.DBus.Error.ServiceUnknown` (first call took about 2 s to fail, later ones are instant). |
-| Other Silica bits confirmed | `ListItem.remorseAction(text, fn)`, `Remorse.popupAction(page, text, fn)`, `TextSwitch`/`IconTextSwitch` with `busy` and `automaticCheck`, `DetailItem`, `ProgressCircle`, `Notices` / `Notice`, `Clipboard`, `ViewPlaceholder`, `SectionHeader`, `Screen.topCutout`. |
+| Other Silica bits confirmed | `TextSwitch`/`IconTextSwitch` with `busy` and `automaticCheck`, `DetailItem`, `ProgressCircle`, `Notices` / `Notice`, `Clipboard`, `ViewPlaceholder`, `SectionHeader`, `Screen.topCutout`. |
 | Android icons | 49 `.desktop` files, all in `/usr/share/applications/apkd_launcher_*.desktop` (none in `~/.local/share/applications`). Each has `X-apkd-packageName=<package>`, `Name=`, and `Icon=` as an absolute PNG path under `/home/defaultuser/.local/share/apkd-bridge/launcherIcon/`. |
 | Sailfish icons | `.desktop` `Icon=` is either an absolute path (`/usr/share/sftorch/icon.png`) or a theme name (`icon-launcher-browser`, `harbour-file-browser`) that loads as `image://theme/<name>`. |
 
@@ -81,7 +81,7 @@ Rules of the tab idiom (copied from Clock):
   - Protected items add `icon-s-secure` after the badge, in `secondaryColor`.
   - Value right-aligned in highlight colour. Bar length animates (400 ms, OutCubic) when the value changes.
 - **Motion** (all subtle, all under half a second): the chart wipes in from the left (700 ms) when the Battery tab opens; bars grow; rows glide to their new rank (`move` / `displaced` transitions, 250 ms) instead of the list jumping; tab changes cross-fade (built into TabView). Nothing animates continuously, so an open app costs no extra GPU work between refreshes.
-- **Lists never reset**. Data goes into `ListModel`s that are patched in place by key (`app.syncModel`), so scroll position, an open context menu and a running remorse countdown all survive the 3 s refresh.
+- **Lists never reset**. Data goes into `ListModel`s that are patched in place by key (`app.syncModel`), so scroll position, an open context menu and a running undo countdown all survive the 3 s refresh.
 
 ## 4. Battery tab (first, default)
 
@@ -128,7 +128,7 @@ Rules of the tab idiom (copied from Clock):
 - **Bars** are scaled to the top consumer (top row is always full), the number is the true share of the drain.
 - **Estimate wording**, kept subtle: the section header says "Use since unplugged (estimate)"; the pulley item "About the estimate" pushes a short text page explaining that drain is measured once a minute and split by screen state and CPU share. No warning icons, no footnotes on every row.
 - **Pulley menu**: "About the estimate", "Refresh" (also replays the chart wipe). Deliberately no "Reset statistics": the reset is the charger.
-- **Tap a row**: push `AppDetailPage` (section 9). Screen and Standby rows push the same page with a one-paragraph explanation instead of stats. **Long-press** a running app: context menu "Stop" with remorse.
+- **Tap a row**: push `AppDetailPage` (section 9). Screen and Standby rows push the same page with a one-paragraph explanation instead of stats. **Long-press** a running app: context menu "Stop" with the undo bar.
 - **Refresh**: every 30 s is plenty (the recorder samples once a minute). The skeleton uses the common 3 s timer for simplicity; give Battery its own slower interval when building.
 - **States**:
   - Loading (first call pending): `PageBusyIndicator`-style `BusyIndicator` centred under the tab bar, no skeleton rows.
@@ -155,9 +155,9 @@ Rules of the tab idiom (copied from Clock):
 
 - Same `UsageDelegate`. Value = memory, secondary = CPU (or the other way round after "Sort by CPU"). Heaviest first; the helper sorts, the UI only displays.
 - Header: count as `SectionHeader`, then two summary meters (total CPU, memory used of total) built from the same track/fill rectangles as the rows.
-- **Tap a row** opens its `ContextMenu` (`onClicked: openMenu()`): "Stop" and "Details". Stop starts a 5 s remorse on the row ("Stopping Instagram", tap to undo), then calls `StopApp`. This is the Sailfish confirm idiom; a modal dialog for every kill would feel foreign and slow.
+- **Tap a row** opens its `ContextMenu` (`onClicked: openMenu()`): "Stop" and "Details". Stop shows the undo bar for 5 s ("Stopping Instagram", tap to undo), then calls `StopApp`. A modal dialog for every kill would feel foreign and slow. The bar is Pulse's own `ConfirmBar` (one on the main page, `app.confirm(text, fn, args)`, one on the detail page), not Silica's remorse: on the tabbed main page `Remorse.popupAction`'s countdown could end without running its action and then stay stuck, a row remorse leaves an empty row, and a closure made in a context menu fails once the menu is destroyed, so the bar takes one of the app's functions plus its arguments. A tab change or leaving the page runs a waiting action at once.
 - **Protected** apps (lipstick / Home screen, the Pulse app itself, App Support core): `icon-s-secure` after the name, and the menu shows a `MenuLabel` "System component, cannot be stopped" in place of Stop. The row is not greyed out; it is still informative.
-- **Pulley**: "Sort by CPU" / "Sort by memory", "Stop all Android apps" (remorse popup on the page, calls `StopApp` with `"a:*"`).
+- **Pulley**: "Sort by CPU" / "Sort by memory", "Stop all Android apps" (undo bar, calls `StopApp` with `"a:*"`).
 - **Empty**: `ViewPlaceholder` "No apps running".
 - Stopping animates the row away via the model sync (row removed on the next refresh); no fake optimistic removal.
 
@@ -202,7 +202,7 @@ Rules of the tab idiom (copied from Clock):
 
 - `SilicaListView`, `section.property: "group"` with `SectionHeader` delegates: "Add-ons" (our sf* services), "User services", "System services". Within a group, heaviest first.
 - `UsageDelegate` with `kind: "system"` (monochrome `icon-m-setting` icon, muted bar). Title = unit name without `.service`, secondary = description and CPU.
-- **Tap**: context menu "Restart" and "Stop", each through `remorseAction` ("Restarting sfbridge" / "Stopping sfbridge"). **Protected** services (`locked: true`): `icon-s-secure` and a `MenuLabel` "Core service, cannot be stopped" with no actions.
+- **Tap**: context menu "Restart" and "Stop", each through the undo bar ("Restarting sfbridge" / "Stopping sfbridge"). **Protected** services (`locked: true`): `icon-s-secure` and a `MenuLabel` "Core service, cannot be stopped" with no actions.
 - **Pulley**: "Search" (toggles a `SearchField` in the list header; there are roughly a hundred units), "Sort by CPU" / "Sort by memory".
 - A failed action shows a `Notices.show(error, Notice.Short)` toast with the helper's error text.
 
@@ -214,9 +214,6 @@ Rules of the tab idiom (copied from Clock):
 |           sftorch.service                          |
 |  (o) [eq] Equalizer                                |
 |           sfeq.service                             |
-|                                             Extras |
-|  (o) [>_] SSH                                      |
-|           sshd.socket                              |
 |                                   Android at boot  |
 |  ( ) [dc] Discord                                  |
 |           com.discord                              |
@@ -227,7 +224,7 @@ Rules of the tab idiom (copied from Clock):
 
 - `SilicaListView` with `section.property: "group"`, group order from the helper: `addons`, `extras`, `android`, `core` (locked ones last, they are reference only).
 - Delegate: `IconTextSwitch` with `text`, `description`, `icon.source`, `checked: model.on`, `automaticCheck: false`. On click: set `busy: true`, call `SetStartup(id, !on)`, and on the reply update the model row and clear `busy`. The switch therefore always shows the real state.
-- No remorse here: a switch is its own undo, and nothing happens until the next boot. One exception: turning off `sshd` asks first with a remorse popup ("Disabling SSH at boot"), since that can lock the user out of their own tooling.
+- No undo bar here: a switch is its own undo, and nothing happens until the next boot. SSH (`sshd.socket`) is deliberately not in the list: the helper answers anyone on the user's session bus, so it never changes whether SSH starts.
 - **Locked** items: `enabled: false` (Silica dims the row), description replaced by "Required by the system".
 - Android rows use the app's real icon. Description is the package name. A `Label` under the Android section header, `fontSizeExtraSmall` `secondaryColor`: "Applies the next time Android support starts".
 - **Pulley**: "Show core services" / "Hide core services" (hidden by default to keep the list short).
@@ -261,7 +258,7 @@ Rules of the tab idiom (copied from Clock):
 ```
 
 - `Page` > `SilicaFlickable` > `Column`: `PageHeader { title; description }`, icon, hero labels, `SectionHeader`, split bar (one track with two fills: `highlightColor` for screen-on time, `secondaryHighlightColor` for background time) with two captions, `DetailItem` rows, `Button`.
-- **Stop**: `Remorse.popupAction(page, qsTr("Stopping %1").arg(name), function () { app.stopApp(id); pageStack.pop() })`. The button is `enabled: running && !locked`; when not running the caption under it reads "Not running". Protected: button hidden, `icon-s-secure` plus "System component".
+- **Stop**: the page's own `ConfirmBar` ("Stopping <name>", tap to undo), then `app.stopApp(id)` and `pageStack.pop()`. The button is `enabled: running && !locked`; when not running the caption under it reads "Not running". Protected: button hidden, `icon-s-secure` plus "System component".
 - For Android apps one extra `TextSwitch` "Allow to start at boot" bound to the same `SetStartup` call as the Startup tab.
 - Data: `Detail(id)` once on open and every 3 s while the page is active.
 - Pulley: none (one action, and it is the button).
@@ -298,10 +295,10 @@ Files in `design/`. They were copied to the phone as a temporary app (`sailfish-
 | File | What it shows |
 |---|---|
 | `design/sfpulse.qml` | ApplicationWindow, D-Bus calls with sample fallback, `syncModel`, refresh timer, TabView + icon TabBar |
-| `design/BatteryTab.qml` | hero, chart, stat tiles, ranked list, pulley, context menu + remorse |
+| `design/BatteryTab.qml` | hero, chart, stat tiles, ranked list, pulley, context menu + undo bar |
 | `design/BatteryChart.qml` | Canvas chart with gradient fill, guide lines, screen-on strip, wipe animation |
 | `design/UsageDelegate.qml` | the shared row: icon, name, S/A badge, lock, value, animated bar, secondary line |
-| `design/AppsTab.qml` | second user of the row; tap-opens-menu and remorse stop |
+| `design/AppsTab.qml` | second user of the row; tap-opens-menu and undo-bar stop |
 | `design/CoverPage.qml` | cover with top three consumers and its own slow timer |
 | `design/PlaceholderTab.qml` | stand-in for the three tabs not sketched in code |
 | `design/SampleData.js` | sample replies = the JSON contract below, as runnable data |
