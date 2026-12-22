@@ -75,6 +75,12 @@ One page with a six-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as J
 Pulse is an RPM (`rpm/sfpulse.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag cross-compiles the helper (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release. The package installs `/usr/bin/sfpulse`, `/usr/lib/systemd/system/sfpulse.service` (enabled in `%post`, so it can be switched off like any service), the App Support start hook `/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh`, the app under `/usr/share/sfpulse` and its desktop file, and keeps its data in `/var/lib/sfpulse`. Installing it over an older script install removes the old copies and keeps the data.
 
 To build locally on Linux, install `rpm` and Go, then follow the steps in the workflow file.
+## Update notices
+
+Once a day the phone asks GitHub whether a newer version of this add-on is out. If there is one, you get a notification and a line at the top of the app; tap it to open the download page, then install the new RPM as before. Nothing is downloaded or installed on its own, and the notice goes away once the update is installed. Turn it off with the **Turn update checks off** item in the Battery tab's pull-down menu, or in a terminal on the phone with `dconf write /apps/sfupdate/enabled false` (this turns it off for all add-ons from the same author; `dconf reset /apps/sfupdate/enabled` turns it back on).
+
+Technical: the user timer `sfpulse-update.timer` (enabled for all users with `systemctl --global enable`, runs 10 minutes after the session starts and then hourly) runs `/usr/libexec/sfpulse/sfupdate-check`. Each add-on registers itself in `/usr/share/sfupdate/repos.d/sfpulse` and ships its own copy of the script; the first run of a day checks every registered add-on in one go (`https://api.github.com/repos/<repo>/releases/latest`, no account or token, so only public repositories), the others find it done (state and lock in `~/.cache/sfupdate`). A newer version is kept in dconf `/apps/sfupdate/available/<package>` for the apps and announced once per version with a notification whose tap action opens the release page in the browser. On every run, and right after an install, notices for versions now installed are withdrawn.
+
 ## Uninstall
 
 Long-press **Pulse** in the app grid and tap the **X**, or in the Terminal: `devel-su pkcon remove sfpulse`. This stops the helper and removes the app and its battery history.

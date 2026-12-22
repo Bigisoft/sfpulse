@@ -21,6 +21,10 @@ TabItem {
         model: app.consumersModel
 
         PullDownMenu {
+            MenuItem {
+                text: updateChecks.value !== false ? qsTr("Turn update checks off") : qsTr("Turn update checks on")
+                onClicked: updateChecks.value = !(updateChecks.value !== false)
+            }
             MenuItem { text: qsTr("About the estimate"); onClicked: app.showEstimateInfo() }
             MenuItem { text: qsTr("Refresh"); onClicked: { app.refreshBattery(); root.replay() } }
         }

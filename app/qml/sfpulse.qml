@@ -1,10 +1,12 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
+import Nemo.Configuration 1.0
 import Sailfish.Silica.private 1.0
 import Nemo.DBus 2.0
 
 ApplicationWindow {
     id: app
+    ConfigurationValue { id: updateChecks; key: "/apps/sfupdate/enabled"; defaultValue: true }
 
     // Never name root properties enabled, active, width, ... (silently blanks the app).
     property bool helperUp: false        // the last call reached the helper
@@ -336,7 +338,31 @@ ApplicationWindow {
                 currentIndex: app.startTab
                 onCurrentIndexChanged: app.currentTab = currentIndex
 
-                header: TabBar { model: tabModel }
+                header: Column {
+                    width: parent.width
+
+                    BackgroundItem {
+                        id: updateNotice
+                        width: parent.width
+                        height: updateLabel.height + 2 * Theme.paddingMedium
+                        visible: updateAvail.value !== "" && updateChecks.value !== false
+                        onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sfpulse/releases/latest")
+                        ConfigurationValue { id: updateAvail; key: "/apps/sfupdate/available/sfpulse"; defaultValue: "" }
+                        Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
+                        Label {
+                            id: updateLabel
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * x
+                            anchors.verticalCenter: parent.verticalCenter
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            text: "Version " + updateAvail.value + " is available. Tap to open the download page."
+                        }
+                    }
+
+                    TabBar { model: tabModel; width: parent.width }
+                }
                 model: [batteryTab, appsTab, networkTab, servicesTab, startupTab, heatTab]
 
                 Component { id: batteryTab; BatteryTab { topMargin: tabs.tabBarHeight } }
