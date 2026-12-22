@@ -134,7 +134,7 @@ TabItem {
                         text: qsTr("Stop")
                         onClicked: {
                             var id = model.id
-                            row.remorseAction(qsTr("Stopping %1").arg(model.name), function () { app.stopApp(id) })
+                            Remorse.popupAction(app.mainPage, qsTr("Stopping %1").arg(model.name), function () { app.stopApp(id) })
                         }
                     }
                 }

@@ -83,7 +83,8 @@ TabItem {
             valueText: root.byMemory ? app.megabytes(model.memKb) : model.cpu.toFixed(1) + "%"
             subtitle: (root.byMemory ? qsTr("CPU %1%").arg(model.cpu.toFixed(1)) : app.megabytes(model.memKb))
                       + (model.procs > 1 ? "  |  " + qsTr("%1 processes").arg(model.procs) : "")
-            // tap opens the menu; Stop runs a 5 s remorse on the row (the Sailfish confirm idiom)
+            // tap opens the menu; Stop runs a 5 s remorse popup at the top: a remorse on the
+            // row hides its content and leaves an empty row when the row is not deleted
             onClicked: openMenu()
             menu: Component {
                 ContextMenu {
@@ -92,7 +93,7 @@ TabItem {
                         visible: !model.locked
                         onClicked: {
                             var id = model.id
-                            row.remorseAction(qsTr("Stopping %1").arg(model.name), function () { app.stopApp(id) })
+                            Remorse.popupAction(app.mainPage, qsTr("Stopping %1").arg(model.name), function () { app.stopApp(id) })
                         }
                     }
                     MenuLabel { visible: model.locked; text: qsTr("System component, cannot be stopped") }
