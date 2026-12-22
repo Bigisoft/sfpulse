@@ -35,6 +35,8 @@ ApplicationWindow {
 
     property ListModel consumersModel: ListModel {}
     property ListModel appsModel: ListModel {}
+    // apps just stopped: kept out of the list while they shut down (id or "a:*" -> time)
+    property var stoppedAt: ({})
     property ListModel netModel: ListModel {}
     property ListModel servicesModel: ListModel {}
     property ListModel startupModel: ListModel {}
@@ -136,8 +138,13 @@ ApplicationWindow {
             }
             appsInfo = { cpuPct: r.cpuPct, memUsedKb: r.memUsedKb, memTotalKb: r.memTotalKb,
                          maxMem: maxMem, maxCpu: maxCpu }
-            syncModel(appsModel, r.apps, "id")
-        })
+            var now = Date.now(), shown = []
+            for (i = 0; i < r.apps.length; i++) {
+                var a = r.apps[i], t = stoppedAt[a.id] || (a.id.indexOf("a:") === 0 && !a.locked ? stoppedAt["a:*"] : 0)
+                if (!t || now - t > 8000)
+                    shown.push(a)
+            }
+            syncModel(appsModel, shown, "id")        })
     }
     function applyNet() {
         var r = lastNet
@@ -251,7 +258,14 @@ ApplicationWindow {
     }
 
     function stopApp(id) {
-        call("StopApp", [{ "type": "s", "value": id }], function (r) {
+        // the row's remorse leaves its content hidden: take the row away now
+        // instead of waiting for the app to finish closing
+        stoppedAt[id] = Date.now()
+        for (var i = appsModel.count - 1; i >= 0; i--) {
+            var a = appsModel.get(i)
+            if (a.id === id || (id === "a:*" && a.id.indexOf("a:") === 0 && !a.locked))
+                appsModel.remove(i)
+        }        call("StopApp", [{ "type": "s", "value": id }], function (r) {
             if (!r.ok)
                 Notices.show(r.error, Notice.Short)
             refresh()
