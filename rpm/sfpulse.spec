@@ -27,8 +27,6 @@ it. Made for Jolla phones.
 rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfpulse %{buildroot}/usr/bin/sfpulse
 install -D -m 644 %{_sourcedir}/sfpulse.service %{buildroot}/usr/lib/systemd/system/sfpulse.service
-install -d %{buildroot}/usr/lib/systemd/system/multi-user.target.wants
-ln -s ../sfpulse.service %{buildroot}/usr/lib/systemd/system/multi-user.target.wants/sfpulse.service
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
@@ -51,13 +49,15 @@ fi
 
 %post
 systemctl daemon-reload >/dev/null 2>&1 || :
+# enabled through /etc (not a wants link in the package), so it can be
+# switched off at boot like any service, also from Pulse's Startup tab
 if [ "$1" -eq 1 ]; then
-    systemctl start sfpulse >/dev/null 2>&1 || :
+    systemctl enable --now sfpulse >/dev/null 2>&1 || :
 fi
 
 %preun
 if [ "$1" -eq 0 ]; then
-    systemctl stop sfpulse >/dev/null 2>&1 || :
+    systemctl disable --now sfpulse >/dev/null 2>&1 || :
 fi
 
 %postun
@@ -72,7 +72,6 @@ fi
 %defattr(-,root,root,-)
 /usr/bin/sfpulse
 /usr/lib/systemd/system/sfpulse.service
-/usr/lib/systemd/system/multi-user.target.wants/sfpulse.service
 /usr/share/sfpulse
 /usr/share/applications/sfpulse.desktop
 /usr/share/themes/sailfish-default/silica/*/icons-monochrome/icon-m-sfpulse-thermometer.png
