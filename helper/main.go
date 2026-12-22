@@ -10,6 +10,10 @@
 //     JSON replies: Battery, Apps, Network, Services, Startup, Detail, and
 //     the actions StopApp, ServiceAction and SetStartup. Anything it reports
 //     as locked is refused here, whatever the app sends.
+//   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
+//     hook: it keeps Android apps whose start at boot was turned off from
+//     starting (bootguard.go). The service does the same when it sees App
+//     Support start.
 package main
 
 import (
@@ -231,6 +235,12 @@ func main() {
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		log.Fatal(err)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "boot-guard" {
+		// Run by App Support's start hook: keeps the Android apps whose start
+		// at boot was turned off from starting (see bootguard.go).
+		bootGuardMain(os.Args[2:])
+		return
+	}
 	ix := newAppIndex()
 	if len(os.Args) > 1 && os.Args[1] == "bench" {
 		// Measures the cost of the once-a-minute process scan; changes nothing.
@@ -264,6 +274,9 @@ func main() {
 	}
 	if err := h.watchScreen(); err != nil {
 		log.Printf("screen signals: %v", err)
+	}
+	if err := h.watchAppSupport(); err != nil {
+		log.Printf("App Support signals: %v", err)
 	}
 	b := readBattery()
 	h.mu.Lock()

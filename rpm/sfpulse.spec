@@ -27,6 +27,10 @@ it. Made for Jolla phones.
 rm -rf %{buildroot}
 install -D -m 755 %{_sourcedir}/sfpulse %{buildroot}/usr/bin/sfpulse
 install -D -m 644 %{_sourcedir}/sfpulse.service %{buildroot}/usr/lib/systemd/system/sfpulse.service
+# run by App Support at each of its starts (user hook directory): keeps the
+# Android apps whose start at boot is off from starting
+install -D -m 755 %{_sourcedir}/sfpulse-boot-guard.sh \
+    %{buildroot}/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
@@ -72,6 +76,9 @@ fi
 %defattr(-,root,root,-)
 /usr/bin/sfpulse
 /usr/lib/systemd/system/sfpulse.service
+%dir /etc/appsupport.conf.d/init
+%dir /etc/appsupport.conf.d/init/prepare-post-hook.d
+/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 /usr/share/sfpulse
 /usr/share/applications/sfpulse.desktop
 /usr/share/themes/sailfish-default/silica/*/icons-monochrome/icon-m-sfpulse-thermometer.png
