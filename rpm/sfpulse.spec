@@ -15,6 +15,10 @@ URL:        https://github.com/Bigisoft/sfpulse
 Requires:   sailfishsilica-qt5
 Requires:   libsailfishapp-launcher
 Requires:   systemd
+Requires:   nemo-qml-plugin-configuration-qt5
+Requires:   python3-base
+Requires:   glib2
+Requires:   dconf
 
 %description
 Pulse adds per-app battery use since the last charge, battery health, the
@@ -35,12 +39,17 @@ install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
 install -D -m 644 %{_sourcedir}/sfpulse.desktop %{buildroot}/usr/share/applications/sfpulse.desktop
-# tab icon next to the theme's icons, so it is tinted for light and dark ambiences
+# tab icon next to the theme's icons, so it is tinted for light and dark ambiences;
+# one drawing per display scale, thin lines like the system icons
 for z in z1.0 z1.25 z1.5 z1.5-large z1.75 z2.0 z2.5; do
-    install -D -m 644 %{_sourcedir}/icon-m-thermometer.png \
+    install -D -m 644 %{_sourcedir}/icon-m-thermometer-$z.png \
         %{buildroot}/usr/share/themes/sailfish-default/silica/$z/icons-monochrome/icon-m-sfpulse-thermometer.png
 done
 install -d -m 700 %{buildroot}/var/lib/sfpulse
+install -D -m 755 %{_sourcedir}/sfupdate-check %{buildroot}/usr/libexec/%{name}/sfupdate-check
+install -D -m 644 %{_sourcedir}/%{name}-update.service %{buildroot}/usr/lib/systemd/user/%{name}-update.service
+install -D -m 644 %{_sourcedir}/%{name}-update.timer %{buildroot}/usr/lib/systemd/user/%{name}-update.timer
+install -D -m 644 %{_sourcedir}/%{name}.repo %{buildroot}/usr/share/sfupdate/repos.d/%{name}
 
 %pre
 # first package install over an older script install: stop it and remove
@@ -52,6 +61,14 @@ if [ "$1" -eq 1 ] && [ -e /etc/systemd/system/sfpulse.service ]; then
 fi
 
 %post
+# daily update check: enabled for every user, started in the running session
+# (it also takes away an update notice right after the update is installed)
+systemctl --global enable %{name}-update.timer >/dev/null 2>&1 || :
+if loginctl list-sessions 2>/dev/null | grep -q seat0; then
+    systemctl-user daemon-reload >/dev/null 2>&1 || :
+    systemctl-user start %{name}-update.timer >/dev/null 2>&1 || :
+    systemctl-user start --no-block %{name}-update.service >/dev/null 2>&1 || :
+fi
 systemctl daemon-reload >/dev/null 2>&1 || :
 # enabled through /etc (not a wants link in the package), so it can be
 # switched off at boot like any service, also from Pulse's Startup tab
@@ -60,6 +77,12 @@ if [ "$1" -eq 1 ]; then
 fi
 
 %preun
+if [ "$1" -eq 0 ]; then
+    if loginctl list-sessions 2>/dev/null | grep -q seat0; then
+        systemctl-user stop %{name}-update.timer %{name}-update.service >/dev/null 2>&1 || :
+    fi
+    systemctl --global disable %{name}-update.timer >/dev/null 2>&1 || :
+fi
 if [ "$1" -eq 0 ]; then
     systemctl disable --now sfpulse >/dev/null 2>&1 || :
 fi
@@ -73,6 +96,13 @@ else
 fi
 
 %files
+%dir /usr/libexec/%{name}
+/usr/libexec/%{name}/sfupdate-check
+/usr/lib/systemd/user/%{name}-update.service
+/usr/lib/systemd/user/%{name}-update.timer
+%dir /usr/share/sfupdate
+%dir /usr/share/sfupdate/repos.d
+/usr/share/sfupdate/repos.d/%{name}
 %defattr(-,root,root,-)
 /usr/bin/sfpulse
 /usr/lib/systemd/system/sfpulse.service
