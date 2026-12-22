@@ -255,6 +255,7 @@ func main() {
 	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)
 	h.boot.ensure() // warm up: the first package manager query is slow
+	go h.boot.holdLoop()
 
 	var err error
 	h.sys, err = dbus.ConnectSystemBus()

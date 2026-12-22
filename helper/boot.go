@@ -15,7 +15,12 @@ import (
 // inside App Support (persistent, survives app updates and reboots); turning
 // it on enables the components we disabled. The components we disabled are
 // remembered in android-boot.json.
-
+//
+// Some apps switch their own boot receivers back on: AndroidX WorkManager,
+// used by many apps, re-enables its RescheduleReceiver whenever the app
+// schedules background work. hold() runs every few minutes and disables
+// again whatever the user turned off and an app turned back on, so the
+// choice sticks.
 const bootFile = stateDir + "/android-boot.json"
 
 var bootActions = []string{"android.intent.action.BOOT_COMPLETED", "android.intent.action.LOCKED_BOOT_COMPLETED"}
@@ -39,7 +44,73 @@ func newBootMgr(thirdParty func() map[string]bool) *bootMgr {
 	if err := readJSONFile(bootFile, &m.store); err != nil || m.store.Disabled == nil {
 		m.store.Disabled = map[string][]string{}
 	}
+	// older versions could list a component more than once
+	for pkg, cs := range m.store.Disabled {
+		m.store.Disabled[pkg] = uniq(cs)
+	}
 	return m
+}
+
+func uniq(cs []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, c := range cs {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// holdLoop keeps the user's "off" choices in force: at start and then
+// every 5 minutes it disables again the boot receivers that the user turned
+// off and an app has turned back on. Nothing is asked of App Support when
+// nothing was ever turned off.
+func (m *bootMgr) holdLoop() {
+	time.Sleep(30 * time.Second)
+	for {
+		m.hold()
+		time.Sleep(5 * time.Minute)
+	}
+}
+
+func (m *bootMgr) hold() {
+	m.mu.Lock()
+	empty := len(m.store.Disabled) == 0
+	m.mu.Unlock()
+	if empty {
+		return
+	}
+	if err := m.refreshNow(); err != nil {
+		return // App Support is not running: the next round tries again
+	}
+	type re struct{ pkg, comp string }
+	var back []re
+	m.mu.Lock()
+	for pkg, off := range m.store.Disabled {
+		on := map[string]bool{}
+		for _, c := range m.enabled[pkg] {
+			on[c] = true
+		}
+		for _, c := range off {
+			if on[c] {
+				back = append(back, re{pkg, c})
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(back) == 0 {
+		return
+	}
+	for _, b := range back {
+		if out, err := run(15*time.Second, attachCmd, "cmd", "package", "disable", "--user", "0", b.comp); err != nil {
+			log.Printf("android boot start: %s switched %s back on, disabling again failed: %s", b.pkg, b.comp, strings.TrimSpace(out))
+		} else {
+			log.Printf("android boot start: %s switched %s back on, off again", b.pkg, b.comp)
+		}
+	}
+	_ = m.refreshNow()
 }
 
 // queryReceivers asks the package manager for every enabled boot receiver.
@@ -215,7 +286,7 @@ func (m *bootMgr) set(pkg string, on bool) (bool, error) {
 		}
 		m.mu.Lock()
 		if len(done) > 0 {
-			m.store.Disabled[pkg] = done
+			m.store.Disabled[pkg] = uniq(done)
 		}
 		m.mu.Unlock()
 		log.Printf("android boot start off: %s (%d receivers)", pkg, len(enabled))
