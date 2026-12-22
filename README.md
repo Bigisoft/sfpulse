@@ -26,17 +26,13 @@ Pulse only refreshes while it is open. The small recorder that collects the batt
 </p>
 ## Install
 
-You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
+1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
+2. Download the latest **sfpulse-...aarch64.rpm** from the [Releases page](https://github.com/Bigisoft/sfpulse/releases/latest) on the phone.
+3. Tap the downloaded file (in the browser's downloads or the File Manager) and confirm **Install**.
 
-```sh
-cd ~/Downloads
-curl -LO https://github.com/Bigisoft/sfpulse/releases/latest/download/sfpulse-aarch64.tar.gz
-tar xzf sfpulse-aarch64.tar.gz && chmod 700 sfpulse
-devel-su sh sfpulse/install.sh "$PWD/sfpulse"
-```
+Open **Pulse** from the app grid. The battery ranking fills in as you use the phone and starts over each time you unplug after charging, like on Android.
 
-`devel-su` asks for your root password. Open **Pulse** from the app grid. The battery ranking fills in as you use the phone and starts over each time you unplug after charging, like on Android.
-
+**Updating:** download the newer RPM from the Releases page and tap it; your battery history is kept.
 ## How it works (technical)
 
 Two parts: a root helper service and a Silica QML app talking to it over D-Bus.
@@ -70,29 +66,16 @@ One page with a six-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as J
 - Android App Support for the Android parts; without it Pulse shows the Sailfish side only.
 - The battery split needs `current_now` and `charge_counter` in `/sys/class/power_supply/battery` (present on the Jolla Phone 2026).
 
-### Build from source
+### Packaging and building from source
 
-```sh
-cd helper
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o sfpulse .
-```
+Pulse is an RPM (`rpm/sfpulse.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag cross-compiles the helper (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release. The package installs `/usr/bin/sfpulse`, `/usr/lib/systemd/system/sfpulse.service` (enabled in `%post`, so it can be switched off like any service), the app under `/usr/share/sfpulse` and its desktop file, and keeps its data in `/var/lib/sfpulse`. Installing it over an older script install removes the old copies and keeps the data.
 
-To install your build, put `helper/sfpulse`, `helper/sfpulse.service`, `app/sfpulse.desktop`, `app/icon.png`, `app/icon-m-thermometer.png`, all of `app/qml/*.qml` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
-
+To build locally on Linux, install `rpm` and Go, then follow the steps in the workflow file.
 ## Uninstall
 
-As root (`devel-su`):
-
-```sh
-systemctl disable --now sfpulse
-rm /usr/local/bin/sfpulse /etc/systemd/system/sfpulse.service /usr/share/applications/sfpulse.desktop
-rm /usr/share/themes/sailfish-default/silica/z*/icons-monochrome/icon-m-sfpulse-thermometer.png
-rm -r /usr/share/sfpulse /var/lib/sfpulse
-systemctl daemon-reload
-```
+Long-press **Pulse** in the app grid and tap the **X**, or in the Terminal: `devel-su pkcon remove sfpulse`. This stops the helper and removes the app and its battery history.
 
 Android apps whose start at boot you turned off stay off: turn them back on in Pulse before uninstalling.
-
 ## License
 
 MIT, see [LICENSE](LICENSE). Not affiliated with Jolla.
