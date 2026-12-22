@@ -60,9 +60,9 @@ TabItem {
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.secondaryHighlightColor
                         text: !root.t ? "" : root.t.hottest.level === "normal"
-                              ? qsTr("Warmest part right now, relative to its safe limit. Everything is in the normal range.")
+                              ? qsTr("Warmest part right now. Everything is in the normal range.")
                               : root.t.hottest.level === "warm"
-                                ? qsTr("Warmest part right now. Getting warm, which is normal under heavy use or while charging.")
+                                ? qsTr("Closest to its limit right now. Getting warm, which is normal under heavy use or while charging.")
                                 : qsTr("This part is hot. The phone slows down on its own to cool off.")
                     }
                 }

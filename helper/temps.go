@@ -130,12 +130,24 @@ func temperaturesReply() tempsJSON {
 		}
 		return a.order < b.order
 	})
-	// the hottest part relative to its own limit, so a 35 °C battery can
-	// outrank a 40 °C processor
-	best := -1.0
+	// While everything is normal the headline is simply the warmest part.
+	// Once any part is warm or hot it is the part closest to its own limit
+	// instead, so a 43 °C battery (hot at 45) outranks a 50 °C processor
+	// (hot at 90).
+	alarm := false
+	for _, it := range r.Items {
+		alarm = alarm || it.Level != "normal"
+	}
+	best := -1e9
 	for i, it := range r.Items {
-		lim := tempRules[it.order].hot
-		if s := it.TempC / lim; s > best {
+		s := it.TempC
+		if alarm {
+			if it.Level == "normal" {
+				continue
+			}
+			s = it.TempC / tempRules[it.order].hot
+		}
+		if s > best {
 			best, r.Hottest = s, r.Items[i]
 		}
 	}
