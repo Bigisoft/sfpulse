@@ -377,6 +377,8 @@ Detail(id) ->
 StopApp(id)                      -> { "ok": true }   id may be "a:*" for all Android apps
 ServiceAction(id, action)        -> { "ok": true }   action = "stop" | "restart"; refuse locked ones
 SetStartup(id, on)               -> { "ok": true, "on": true }   returns the state now in effect
+BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }
+Temperatures()                   -> { ok, hottest: item, groups: [id], groupNames: [name], items: [{ id, name, desc, group, tempC, level: normal|warm|hot, sensors }] }
 ```
 
 The helper must refuse to stop or disable anything it reports as `locked`, whatever the UI sends: the lock icon is a display of the rule, not the rule.

@@ -45,6 +45,7 @@ type helper struct {
 	bat   *recorder
 	boot  *bootMgr
 	dns   *rdns
+	hlth  *healthStore
 }
 
 // ---------- D-Bus API ----------
@@ -72,6 +73,17 @@ func (a api) Battery() (string, *dbus.Error) {
 		pct = int(v)
 	}
 	return a.guard("Battery", func() string { return toJSON(a.h.batteryReply(status, cur, pct)) })
+}
+
+// BatteryHealth does not take the helper lock: it only reads the gauge and
+// its own small store.
+func (a api) BatteryHealth() (string, *dbus.Error) {
+	return toJSON(a.h.hlth.reply()), nil
+}
+
+// Temperatures only reads sysfs; no helper lock.
+func (a api) Temperatures() (string, *dbus.Error) {
+	return toJSON(temperaturesReply()), nil
 }
 
 func (a api) Apps(sortBy string) (string, *dbus.Error) {
@@ -238,7 +250,9 @@ func main() {
 		pss:   &pssCache{m: map[int]pssEntry{}},
 		bat:   newRecorder(),
 		dns:   newRDNS(),
+		hlth:  newHealthStore(),
 	}
+	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)
 	h.boot.ensure() // warm up: the first package manager query is slow
 

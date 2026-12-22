@@ -165,6 +165,93 @@ TabItem {
             text: qsTr("No battery data yet")
             hintText: qsTr("Unplug the charger and check back in a few minutes")
         }
+        footer: Column {
+            width: list.width
+            visible: !!app.health
+            readonly property var h: app.health
+
+            SectionHeader { text: qsTr("Battery health") }
+
+            Item {
+                width: parent.width
+                height: healthPct.height + Theme.paddingSmall
+                Label {
+                    id: healthPct
+                    x: Theme.horizontalPageMargin
+                    text: parent.parent.h ? Math.round(parent.parent.h.capacityPct) + "%" : ""
+                    font.pixelSize: Theme.fontSizeHuge
+                    color: Theme.highlightColor
+                }
+                Column {
+                    anchors { left: healthPct.right; leftMargin: Theme.paddingLarge; verticalCenter: healthPct.verticalCenter
+                              right: parent.right; rightMargin: Theme.horizontalPageMargin }
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("of the original capacity")
+                        color: Theme.highlightColor
+                    }
+                    Label {
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSizeExtraSmall
+                        color: Theme.secondaryHighlightColor
+                        text: !parent.parent.parent.h ? "" : parent.parent.parent.h.learned
+                              ? qsTr("Measured by the battery")
+                              : qsTr("Still the factory figure: the battery learns its real capacity over a few full charges")
+                    }
+                }
+            }
+
+            DetailItem { label: qsTr("Condition"); value: parent.h ? parent.h.health : "" }
+            DetailItem { label: qsTr("Full charge"); value: parent.h ? qsTr("%1 of %2 mAh").arg(parent.h.fullMah).arg(parent.h.designMah) : "" }
+            DetailItem { label: qsTr("Charge cycles"); value: parent.h ? String(parent.h.cycles) : "" }
+            DetailItem { label: qsTr("Temperature"); value: parent.h ? parent.h.tempC.toFixed(1) + " \u00b0C" : "" }
+            DetailItem { label: qsTr("Voltage"); value: parent.h ? (parent.h.voltageMv / 1000).toFixed(2) + " V" : "" }
+            DetailItem { label: qsTr("Type"); value: parent.h ? parent.h.technology : "" }
+
+            Canvas {
+                id: wear
+                readonly property var hist: parent.h ? parent.h.history : []
+                visible: hist.length >= 2
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                height: visible ? Theme.itemSizeExtraLarge : 0
+                onHistChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.reset()
+                    var n = hist.length
+                    if (n < 2)
+                        return
+                    var design = parent.h.designMah || 1
+                    var lo = 70, hi = 100
+                    function yOf(v) { var p = Math.max(lo, Math.min(hi, v * 100 / design)); return height - (p - lo) / (hi - lo) * height }
+                    ctx.strokeStyle = Theme.rgba(Theme.secondaryColor, 0.3)
+                    ctx.lineWidth = 1
+                    ctx.beginPath(); ctx.moveTo(0, yOf(design)); ctx.lineTo(width, yOf(design)); ctx.stroke()
+                    ctx.strokeStyle = Theme.highlightColor
+                    ctx.lineWidth = Math.max(2, Theme.paddingSmall / 2)
+                    ctx.beginPath()
+                    for (var i = 0; i < n; i++) {
+                        var x = i * width / (n - 1), y = yOf(hist[i].fullMah)
+                        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                    }
+                    ctx.stroke()
+                }
+            }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryColor
+                text: !parent.h ? "" : wear.visible
+                      ? qsTr("Capacity since %1 (line at the top = original)").arg(parent.h.since)
+                      : qsTr("Pulse saves the capacity once a day, so a wear curve appears here over time.")
+            }
+            Item { width: 1; height: Theme.paddingLarge }
+        }
         VerticalScrollDecorator {}
     }
 }

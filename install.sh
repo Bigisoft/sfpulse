@@ -6,7 +6,7 @@
 # copied into a root-only directory, checked, and installed from that copy.
 set -e
 S=${1:-/tmp/sfpulse}
-QML="sfpulse.qml BatteryTab.qml BatteryChart.qml UsageDelegate.qml AppsTab.qml NetworkTab.qml ServicesTab.qml StartupTab.qml AppDetailPage.qml EstimateInfoPage.qml CoverPage.qml"
+QML="sfpulse.qml BatteryTab.qml BatteryChart.qml UsageDelegate.qml AppsTab.qml NetworkTab.qml ServicesTab.qml StartupTab.qml AppDetailPage.qml EstimateInfoPage.qml CoverPage.qml HeatTab.qml"
 owner_ok() { o=$(stat -c %U "$1"); [ "$o" = defaultuser ] || [ "$o" = root ]; }
 no_gw() { [ $(( 0$(stat -c %a "$1") & 022 )) -eq 0 ]; }
 if [ -L "$S" ] || [ ! -d "$S" ] || ! owner_ok "$S" || ! no_gw "$S"; then
@@ -14,7 +14,7 @@ if [ -L "$S" ] || [ ! -d "$S" ] || ! owner_ok "$S" || ! no_gw "$S"; then
 fi
 P=$(mktemp -d /root/sfpulse.XXXXXX)
 trap 'rm -rf "$P"' EXIT
-for f in sfpulse sfpulse.service sfpulse.desktop icon.png $QML; do
+for f in sfpulse sfpulse.service sfpulse.desktop icon.png icon-m-thermometer.png $QML; do
   cp -P "$S/$f" "$P/$f"
   if [ -L "$P/$f" ] || [ ! -f "$P/$f" ]; then echo "refusing $S/$f"; exit 1; fi
 done
@@ -23,6 +23,10 @@ install -m 644 "$P/sfpulse.service" /etc/systemd/system/sfpulse.service
 install -d -m 755 /usr/share/sfpulse/qml
 for f in $QML; do install -m 644 "$P/$f" /usr/share/sfpulse/qml/$f; done
 install -m 644 "$P/icon.png" /usr/share/sfpulse/icon.png
+# tab icon next to the theme's own icons, so it is tinted for light and dark ambiences
+for d in /usr/share/themes/sailfish-default/silica/z*/icons-monochrome; do
+  [ -d "$d" ] && install -m 644 "$P/icon-m-thermometer.png" "$d/icon-m-sfpulse-thermometer.png"
+done
 install -m 644 "$P/sfpulse.desktop" /usr/share/applications/sfpulse.desktop
 rm -rf "$S"
 systemctl daemon-reload

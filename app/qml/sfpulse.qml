@@ -12,6 +12,7 @@ ApplicationWindow {
     property string batteryError: ""     // error text of the last Battery() reply, "" when fine
     property int currentTab: 0
     property var battery: null           // last good Battery() reply
+    property var health: null            // last good BatteryHealth() reply
     property var appsInfo: null          // last Apps() reply without the list
     property string appsSort: "mem"
     property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
@@ -28,6 +29,8 @@ ApplicationWindow {
     property ListModel netModel: ListModel {}
     property ListModel servicesModel: ListModel {}
     property ListModel startupModel: ListModel {}
+    property ListModel tempsModel: ListModel {}
+    property var temps: null             // last Temperatures() reply
 
     property var lastNet: null
     property var lastServices: null
@@ -111,6 +114,7 @@ ApplicationWindow {
             battery = r
             syncModel(consumersModel, r.consumers, "id")
         })
+        call("BatteryHealth", [], function (r) { if (r.ok) health = r })
     }
     function refreshApps() {
         call("Apps", [{ "type": "s", "value": appsSort }], function (r) {
@@ -204,6 +208,24 @@ ApplicationWindow {
         })
     }
 
+    function refreshTemps() {
+        call("Temperatures", [], function (r) {
+            temps = r
+            if (!r.ok)
+                return
+            var names = {}, i
+            for (i = 0; i < r.groups.length; i++)
+                names[r.groups[i]] = r.groupNames[i]
+            var rows = []
+            for (i = 0; i < r.items.length; i++) {
+                var it = r.items[i]
+                rows.push({ id: it.id, name: it.name, desc: it.desc, tempC: it.tempC, level: it.level,
+                            sensors: it.sensors, groupName: names[it.group] || "" })
+            }
+            syncModel(tempsModel, rows, "id")
+        })
+    }
+
     function refresh() {
         if (!Qt.application.active) {
             refreshBattery()            // the cover shows battery only
@@ -215,6 +237,7 @@ ApplicationWindow {
         case 2: refreshNetwork(); break
         case 3: refreshServices(); break
         case 4: refreshStartup(); break
+        case 5: refreshTemps(); break
         }
     }
 
@@ -291,13 +314,14 @@ ApplicationWindow {
                 onCurrentIndexChanged: app.currentTab = currentIndex
 
                 header: TabBar { model: tabModel }
-                model: [batteryTab, appsTab, networkTab, servicesTab, startupTab]
+                model: [batteryTab, appsTab, networkTab, servicesTab, startupTab, heatTab]
 
                 Component { id: batteryTab; BatteryTab { topMargin: tabs.tabBarHeight } }
                 Component { id: appsTab; AppsTab { topMargin: tabs.tabBarHeight } }
                 Component { id: networkTab; NetworkTab { topMargin: tabs.tabBarHeight } }
                 Component { id: servicesTab; ServicesTab { topMargin: tabs.tabBarHeight } }
                 Component { id: startupTab; StartupTab { topMargin: tabs.tabBarHeight } }
+                Component { id: heatTab; HeatTab { topMargin: tabs.tabBarHeight } }
             }
 
             ListModel {
@@ -307,6 +331,7 @@ ApplicationWindow {
                 ListElement { title: "Network"; icon: "image://theme/icon-m-data-traffic" }
                 ListElement { title: "Services"; icon: "image://theme/icon-m-setting" }
                 ListElement { title: "Startup"; icon: "image://theme/icon-m-reboot" }
+                ListElement { title: "Heat"; icon: "image://theme/icon-m-sfpulse-thermometer" }
             }
         }
     }

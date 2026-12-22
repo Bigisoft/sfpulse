@@ -1,4 +1,4 @@
-# Pulse - battery use, running apps and network for Sailfish OS
+# Pulse - battery use, battery health, temperatures, running apps and network for Sailfish OS
 
 **Made for Jolla phones running Sailfish OS.** Tested on the Jolla Phone (2026) with Sailfish OS 5.2 and Android App Support (Android 15).
 
@@ -6,11 +6,12 @@
 
 Android phones can tell you which apps used your battery since the last charge. Sailfish OS cannot, and it also has no task manager. Pulse adds both, in one app that looks and feels like it came with the phone.
 
-- **Battery**: how long you have been on battery, a curve of the battery level with the times the screen was on, and a ranking of what used the charge since you unplugged: each Sailfish and Android app, the screen, and standby. Tap an app to see its screen-on and background time and stop it.
+- **Battery**: how long you have been on battery, a curve of the battery level with the times the screen was on, and a ranking of what used the charge since you unplugged: each Sailfish and Android app, the screen, and standby. Tap an app to see its screen-on and background time and stop it. At the bottom, **Battery health**: how much of its original capacity the battery still holds, charge cycles, temperature and voltage, with a wear curve that builds up over months.
 - **Apps**: every running Sailfish and Android app with its real icon, processor and memory use, heaviest first. Tap to stop one, with a few seconds to undo.
 - **Network**: which app is connected where right now, with web addresses shown as names.
 - **Services**: what runs in the background, with restart and stop for the ones that are safe to touch. Core parts of the system are locked.
 - **Startup**: switch background services and Android apps on or off at boot.
+- **Heat**: the temperature of every part of the phone that has a sensor, with plain names (battery, processor, graphics, 5G amplifier, phone surface and so on), a Normal, Warm or Hot rating for each, and a short explanation of what each part does.
 - **Cover**: when Pulse is minimized, its cover shows the battery level, the current drain and the top three battery users.
 
 Pulse only refreshes while it is open. The small recorder that collects the battery data in the background costs about 0.04% of one processor core.
@@ -43,6 +44,8 @@ Runs as root (it needs every process's `/proc` data, socket ownership and system
   - Time asleep is counted at 8 mA. Used charge is rescaled to the 1% level counter once 2% has been used.
   - A session starts when the phone is unplugged after charging. The current and previous session, a level curve (one point per 5 minutes) and screen-on spans are kept in `/var/lib/sfpulse/battery.json`.
   - It is an **estimate**, like Android's own: radio and GPS drain land with the app that was busy, or in Standby.
+- **Battery health**: `BatteryHealth()` reads `health`, `charge_full`, `charge_full_design`, `cycle_count`, `temp`, `voltage_now` and `technology` from the same sysfs directory. One entry per day (full charge capacity and cycles) is kept for 5 years in `/var/lib/sfpulse/health.json`. `learned` is false while the gauge still reports exactly the design capacity.
+- **Temperatures**: `Temperatures()` reads every `/sys/class/thermal/thermal_zone*`, skips zones that read 0 or nothing (idle chargers, cameras that are off), maps zone types to friendly names through a table of patterns and merges sensors of the same part (for example the eight performance-core zones) into one row with the hottest value. Each part has its own warm and hot thresholds; the header shows the part closest to its hot limit. The mapping is written for the Jolla Phone 2026 (MediaTek); unknown zones are left out.
 - **Grouping processes into apps**: Android processes are recognised by the App Support cgroup and named by package (labels and icons from App Support's `apkd_launcher_*.desktop` entries); Sailfish apps by their `.desktop` entries; the rest is "Sailfish OS".
 - **Apps**: CPU from deltas between calls, memory shared-page aware (from `smaps_rollup`, at most once a minute per process). Stopping: SIGTERM for Sailfish apps, `am force-stop` through `appsupport-attach` for Android apps. The home screen, Pulse itself, Android system components, the notification bridge companion and microG are protected and never stopped.
 - **Network**: `/proc/net/{tcp,tcp6,udp,udp6}` (listening sockets skipped), socket inodes matched to processes through `/proc/*/fd`. Reverse DNS runs in the background with a cache and never delays a reply.
@@ -51,7 +54,7 @@ Runs as root (it needs every process's `/proc` data, socket ownership and system
 
 ### App (`app/qml/`, Silica, Qt 5.6)
 
-One page with a five-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as Jolla's own Clock and Phone apps use), detail pages on the page stack, a battery chart drawn with `Canvas`, list models patched in place by id so scrolling and running undo timers survive refreshes, and Sailfish remorse timers instead of confirmation dialogs. Colours come only from `Theme`, so light and dark ambiences both work. `DESIGN.md` has the full design.
+One page with a six-tab `TabView`/`TabBar` (from `Sailfish.Silica.private`, as Jolla's own Clock and Phone apps use), detail pages on the page stack, a battery chart drawn with `Canvas`, list models patched in place by id so scrolling and running undo timers survive refreshes, and Sailfish remorse timers instead of confirmation dialogs. Colours come only from `Theme`, so light and dark ambiences both work. `DESIGN.md` has the full design.
 
 ### Requirements
 
@@ -66,7 +69,7 @@ cd helper
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o sfpulse .
 ```
 
-To install your build, put `helper/sfpulse`, `helper/sfpulse.service`, `app/sfpulse.desktop`, `app/icon.png`, all of `app/qml/*.qml` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
+To install your build, put `helper/sfpulse`, `helper/sfpulse.service`, `app/sfpulse.desktop`, `app/icon.png`, `app/icon-m-thermometer.png`, all of `app/qml/*.qml` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
 
 ## Uninstall
 
@@ -75,6 +78,7 @@ As root (`devel-su`):
 ```sh
 systemctl disable --now sfpulse
 rm /usr/local/bin/sfpulse /etc/systemd/system/sfpulse.service /usr/share/applications/sfpulse.desktop
+rm /usr/share/themes/sailfish-default/silica/z*/icons-monochrome/icon-m-sfpulse-thermometer.png
 rm -r /usr/share/sfpulse /var/lib/sfpulse
 systemctl daemon-reload
 ```
