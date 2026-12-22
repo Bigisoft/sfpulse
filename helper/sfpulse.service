@@ -4,7 +4,7 @@ After=mce.service user@100000.service
 Wants=user@100000.service
 
 [Service]
-ExecStart=/usr/local/bin/sfpulse
+ExecStart=/usr/bin/sfpulse
 Restart=always
 RestartSec=10
 Nice=5
