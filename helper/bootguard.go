@@ -70,6 +70,7 @@ type guardRun struct {
 	Result          string   `json:"result"`  // in-time, during-boot, late, no-package-manager, no-container
 	Receivers       int      `json:"receivers"`
 	Apps            int      `json:"apps"`
+	Asleep          int      `json:"asleep"` // apps kept asleep whose background settings were set again
 	Gone            []string `json:"gone"`   // receivers that no longer exist (app updated or removed)
 	Failed          []string `json:"failed"` // receivers the package manager refused
 	BootBefore      string   `json:"bootCompletedBefore"`
@@ -83,8 +84,10 @@ type guardHistory struct {
 	Runs []guardRun `json:"runs"` // newest first
 }
 
-// guardScript is run by Android's shell inside the container.
-func guardScript(comps []string) string {
+// guardScript is run by Android's shell inside the container. The app ops of
+// the apps Pulse keeps asleep (sleep.go) are set again after the boot check,
+// so they cannot make the guard late.
+func guardScript(comps []string, asleep []string) string {
 	var b strings.Builder
 	b.WriteString(`b0=$(/system/bin/getprop sys.boot_completed)
 read u0 x < /proc/uptime
@@ -118,7 +121,7 @@ d() {
 	b.WriteString(`wait
 b1=$(/system/bin/getprop sys.boot_completed)
 read u2 x < /proc/uptime
-echo "SFPULSE done b0=[$b0] b1=[$b1] u0=$u0 u1=$u1 u2=$u2"
+` + sleepReapplyLines(asleep) + `echo "SFPULSE done b0=[$b0] b1=[$b1] u0=$u0 u1=$u1 u2=$u2"
 `)
 	return b.String()
 }
@@ -169,9 +172,9 @@ func secondsBetween(a, b string) int64 {
 }
 
 // runBootGuard disables the remembered boot receivers in a starting App
-// Support. It returns false when another guard holds the lock or there is
-// nothing to do.
-func runBootGuard(trigger, instance string, disabled map[string][]string) bool {
+// Support and sets the background settings of the apps kept asleep again. It
+// returns false when another guard holds the lock or there is nothing to do.
+func runBootGuard(trigger, instance string, disabled map[string][]string, asleep []string) bool {
 	var comps []string
 	apps := 0
 	for _, cs := range disabled {
@@ -186,7 +189,7 @@ func runBootGuard(trigger, instance string, disabled map[string][]string) bool {
 			apps++
 		}
 	}
-	if len(comps) == 0 {
+	if len(comps) == 0 && len(asleep) == 0 {
 		return false // nothing was ever turned off: App Support is not touched
 	}
 	sort.Strings(comps)
@@ -207,9 +210,9 @@ func runBootGuard(trigger, instance string, disabled map[string][]string) bool {
 		args = append(args, "-i", instance)
 	}
 	args = append(args, "/system/bin/sh")
-	script := guardScript(comps)
+	script := guardScript(comps, asleep)
 
-	r := guardRun{Trigger: trigger, Receivers: len(comps), Apps: apps, Gone: []string{}, Failed: []string{}}
+	r := guardRun{Trigger: trigger, Receivers: len(comps), Apps: apps, Asleep: len(asleep), Gone: []string{}, Failed: []string{}}
 	t0 := time.Now()
 	var tIn time.Time
 	final := ""
@@ -259,8 +262,8 @@ func runBootGuard(trigger, instance string, disabled map[string][]string) bool {
 		default:
 			r.Result = "late"
 		}
-		detail := fmt.Sprintf("%d receivers of %d apps off (package manager after %d ms, applied in %d ms, %d gone, %d refused)",
-			r.Receivers, r.Apps, r.WaitPmMs, r.ApplyMs, len(r.Gone), len(r.Failed))
+		detail := fmt.Sprintf("%d receivers of %d apps off (package manager after %d ms, applied in %d ms, %d gone, %d refused), %d apps kept asleep",
+			r.Receivers, r.Apps, r.WaitPmMs, r.ApplyMs, len(r.Gone), len(r.Failed), r.Asleep)
 		switch r.Result {
 		case "in-time":
 			log.Printf("android boot guard (%s): in time, before Android's boot broadcasts: %s", trigger, detail)
@@ -291,10 +294,9 @@ func bootGuardMain(args []string) {
 		instance = args[0]
 	}
 	var st bootStore
-	if err := readJSONFile(bootFile, &st); err != nil {
-		return // nothing was ever turned off
-	}
-	runBootGuard("hook", instance, st.Disabled)
+	_ = readJSONFile(bootFile, &st) // missing: nothing was ever turned off
+	asleep := newSleepMgr(sleepFile, func() map[string]bool { return nil }).packages()
+	runBootGuard("hook", instance, st.Disabled, asleep)
 }
 
 // watchAppSupport starts the guard when the App Support unit begins to
@@ -337,7 +339,7 @@ func (h *helper) watchAppSupport() error {
 					log.Printf("android boot guard: panic: %v", r)
 				}
 			}()
-			runBootGuard("systemd", userName, h.boot.remembered())
+			runBootGuard("systemd", userName, h.boot.remembered(), h.sleep.packages())
 		}()
 	}
 	ch := make(chan *dbus.Signal, 16)

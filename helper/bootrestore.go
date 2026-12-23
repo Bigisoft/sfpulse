@@ -15,7 +15,8 @@ import (
 // "sfpulse restore-boot" is run by the package's %preun when Pulse is
 // removed. It turns back on every Android boot receiver that was turned off
 // here (android-boot.json), so no app is left unable to start at boot after
-// Pulse is gone. Every package manager call has a timeout and the whole run
+// Pulse is gone, and gives the apps kept asleep (android-sleep.json) their
+// background settings back. Every package manager call has a timeout and the whole run
 // is bounded, so the removal never hangs.
 //
 // When App Support is not running nothing can be asked of Android now. Then
@@ -41,12 +42,37 @@ func receiverGone(out string) bool {
 		strings.Contains(out, "does not exist in")
 }
 
+// restoreSleep gives the apps kept asleep their background settings back.
+// It returns the Android shell lines still to run when App Support is not
+// running now.
+func restoreSleep() string {
+	var st sleepStore
+	if err := readJSONFile(sleepFile, &st); err != nil || len(st.Asleep) == 0 {
+		return ""
+	}
+	script := wakeAllScript(st)
+	if script == "" {
+		return ""
+	}
+	out, err := run(15*time.Second, attachCmd, "cmd", "package", "path", "android")
+	if err == nil {
+		out, err = androidShell(sleepTimeout, script)
+	}
+	if err == nil && strings.Count(out, "SFPULSE-WOKE ") >= len(st.Asleep) {
+		_ = os.Remove(sleepFile)
+		log.Printf("restore-boot: %d Android apps kept asleep are back to normal", len(st.Asleep))
+		return ""
+	}
+	return script
+}
+
 func restoreBootMain() {
 	logToJournal()
+	sleepLeft := restoreSleep()
 	var st bootStore
 	if err := readJSONFile(bootFile, &st); err != nil || len(st.Disabled) == 0 {
 		log.Printf("restore-boot: no Android boot receivers were turned off")
-		return
+		st.Disabled = map[string][]string{}
 	}
 	var comps []string
 	for _, cs := range st.Disabled {
@@ -57,12 +83,14 @@ func restoreBootMain() {
 		}
 	}
 	sort.Strings(comps)
-	if len(comps) == 0 {
+	if len(comps) == 0 && sleepLeft == "" {
 		return
 	}
 
 	left := comps
-	if _, err := run(15*time.Second, attachCmd, "cmd", "package", "path", "android"); err != nil {
+	if len(comps) == 0 {
+		// only the sleeping apps are left: App Support is not running
+	} else if _, err := run(15*time.Second, attachCmd, "cmd", "package", "path", "android"); err != nil {
 		log.Printf("restore-boot: App Support is not running")
 	} else {
 		t0 := time.Now()
@@ -102,28 +130,31 @@ func restoreBootMain() {
 		log.Printf("save %s: %v", bootFile, err)
 	}
 
-	if len(left) == 0 {
+	if len(left) == 0 && sleepLeft == "" {
 		_ = os.Remove(restoreHook)
 		log.Printf("restore-boot: %d Android boot receivers are on again", len(comps))
 		return
 	}
-	if err := writeRestoreHook(left); err != nil {
+	if err := writeRestoreHook(left, sleepLeft); err != nil {
 		log.Printf("restore-boot: %d receivers are still off and the App Support hook could not be written: %v", len(left), err)
 		return
 	}
-	log.Printf("restore-boot: %d of %d receivers are still off; %s turns them on at the next App Support start",
-		len(left), len(comps), restoreHook)
+	log.Printf("restore-boot: %d of %d receivers are still off (sleeping apps left: %v); %s restores them at the next App Support start",
+		len(left), len(comps), sleepLeft != "", restoreHook)
 }
 
 // restoreHookScript is the self-deleting App Support start hook. It runs
 // in the background like the boot guard hook, so it can neither delay nor
-// fail App Support's start.
-func restoreHookScript(comps []string) string {
+// fail App Support's start. extra holds Android shell lines that give apps
+// kept asleep their background settings back (built from checked package
+// names, so they contain no SFPULSE_EOF line).
+func restoreHookScript(comps []string, extra string) string {
 	var b strings.Builder
 	b.WriteString(`#!/bin/sh
 # Left behind by the removal of Pulse (sfpulse) while Android App Support was
-# not running: turns back on the Android boot receivers Pulse had turned off,
-# then deletes itself.
+# not running: turns back on the Android boot receivers Pulse had turned off
+# and gives apps Pulse kept asleep their background settings back, then
+# deletes itself.
 case "$INSTANCE_NAME" in
   ""|*[!A-Za-z0-9_.-]*) inst="" ;;
   *) inst="-i $INSTANCE_NAME" ;;
@@ -143,6 +174,7 @@ done
 		// compRe allows no quote characters, so single quotes are safe
 		b.WriteString("/system/bin/cmd package enable --user 0 '" + c + "' >/dev/null 2>&1\n")
 	}
+	b.WriteString(extra)
 	b.WriteString(`echo "SFPULSE restored"
 SFPULSE_EOF
 )
@@ -158,13 +190,13 @@ exit 0
 	return b.String()
 }
 
-func writeRestoreHook(comps []string) error {
+func writeRestoreHook(comps []string, extra string) error {
 	if err := os.MkdirAll(filepath.Dir(restoreHook), 0755); err != nil {
 		return err
 	}
 	// a dot name, so App Support never runs the half-written file
 	tmp := filepath.Join(filepath.Dir(restoreHook), ".49-sfpulse-restore-boot.tmp")
-	if err := os.WriteFile(tmp, []byte(restoreHookScript(comps)), 0755); err != nil {
+	if err := os.WriteFile(tmp, []byte(restoreHookScript(comps, extra)), 0755); err != nil {
 		return err
 	}
 	if err := os.Chmod(tmp, 0755); err != nil {

@@ -377,6 +377,7 @@ type consumerJSON struct {
 	CPU       int64   `json:"cpu"`
 	Running   bool    `json:"running"`
 	Stoppable bool    `json:"stoppable"`
+	Asleep    bool    `json:"asleep"` // stopped in Pulse, stays stopped until opened
 }
 
 type batteryJSON struct {
@@ -493,7 +494,8 @@ func (h *helper) consumers(s *session, factor float64) []consumerJSON {
 		_, run := running[id]
 		out = append(out, consumerJSON{ID: id, Kind: m.Kind, Name: m.Name, Icon: m.Icon,
 			Pct: round1(pct), Mah: round1(c.Mah * factor), Fg: int64(c.Fg), Bg: int64(c.Bg), CPU: int64(c.CPU),
-			Running: run || id == idSystem, Stoppable: run && h.stoppable(id)})
+			Running: run || id == idSystem, Stoppable: run && h.stoppable(id),
+			Asleep: strings.HasPrefix(id, "a:") && h.sleep.asleep(id[2:])})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Pct != out[j].Pct {

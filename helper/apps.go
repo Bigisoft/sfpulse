@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -139,6 +138,7 @@ type detailJSON struct {
 	Conns     int     `json:"conns"`
 	BootKnown bool    `json:"bootKnown"`
 	BootOn    bool    `json:"bootOn"`
+	Asleep    bool    `json:"asleep"` // stopped in Pulse, stays stopped until opened
 }
 
 func (h *helper) detailReply(id string) detailJSON {
@@ -174,22 +174,12 @@ func (h *helper) detailReply(id string) detailJSON {
 		if on, known := h.boot.state(id[2:]); known {
 			rep.BootKnown, rep.BootOn = true, on
 		}
+		rep.Asleep = h.sleep.asleep(id[2:])
 	}
 	return rep
 }
 
 // ---------- StopApp ----------
-
-func forceStop(pkg string) error {
-	if !pkgRe.MatchString(pkg) {
-		return fmt.Errorf("bad package name")
-	}
-	out, err := run(20*time.Second, attachCmd, "am", "force-stop", pkg)
-	if err != nil {
-		return fmt.Errorf("force-stop %s: %v %s", pkg, err, strings.TrimSpace(out))
-	}
-	return nil
-}
 
 // stopApp is called with h.mu held; it releases the lock around slow commands.
 func (h *helper) stopApp(id string) error {
@@ -207,37 +197,18 @@ func (h *helper) stopApp(id string) error {
 		}
 		h.mu.Unlock()
 		defer h.mu.Lock()
-		// a few at a time: each call attaches to the container (about half a second)
-		var errs []string
-		var emu sync.Mutex
-		var wg sync.WaitGroup
-		sem := make(chan struct{}, 4)
-		for _, pkg := range pkgs {
-			wg.Add(1)
-			sem <- struct{}{}
-			go func(pkg string) {
-				defer func() { <-sem; wg.Done() }()
-				if err := forceStop(pkg); err != nil {
-					emu.Lock()
-					errs = append(errs, err.Error())
-					emu.Unlock()
-				}
-			}(pkg)
-		}
-		wg.Wait()
-		log.Printf("stopped %d Android apps", len(pkgs)-len(errs))
-		if len(errs) > 0 {
-			return fmt.Errorf("%s", strings.Join(errs, "; "))
-		}
-		return nil
+		// one attach for all of them; each stays asleep until opened (sleep.go)
+		err := h.sleep.put(pkgs)
+		log.Printf("stopped %d Android apps, kept asleep until opened", len(pkgs))
+		return err
 	case strings.HasPrefix(id, "a:"):
 		if !h.stoppable(id) {
 			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)
 		}
 		h.mu.Unlock()
 		defer h.mu.Lock()
-		log.Printf("force-stop %s", id[2:])
-		return forceStop(id[2:])
+		log.Printf("stop %s, kept asleep until opened", id[2:])
+		return h.sleep.put([]string{id[2:]})
 	case strings.HasPrefix(id, "s:"):
 		if !h.stoppable(id) {
 			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)

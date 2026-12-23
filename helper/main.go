@@ -8,7 +8,8 @@
 //     the previous discharge are kept in /var/lib/sfpulse/battery.json.
 //   - It answers the Pulse app on the user's session bus as org.sfpulse with
 //     JSON replies: Battery, Apps, Network, Services, Startup, Detail, and
-//     the actions StopApp, ServiceAction and SetStartup. Anything it reports
+//     the actions StopApp, ServiceAction and SetStartup. A stopped Android
+//     app is kept asleep until the user opens it again (sleep.go). Anything it reports
 //     as locked is refused here, whatever the app sends.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
 //     hook: it keeps Android apps whose start at boot was turned off from
@@ -44,6 +45,7 @@ type helper struct {
 	pss   *pssCache
 	bat   *recorder
 	boot  *bootMgr
+	sleep *sleepMgr
 	dns   *rdns
 	hlth  *healthStore
 }
@@ -269,6 +271,8 @@ func main() {
 	h.boot = newBootMgr(ix.thirdPartyShared)
 	h.boot.ensure() // warm up: the first package manager query is slow
 	go h.boot.holdLoop()
+	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
+	go h.sleep.loop()
 
 	var err error
 	h.sys, err = dbus.ConnectSystemBus()

@@ -1,0 +1,458 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Keeping Android apps asleep.
+//
+// A plain "am force-stop" does not last: push messages, jobs, alarms and
+// other apps start a stopped app again within minutes. So stopping an
+// Android app in Pulse puts it to sleep, and it stays asleep until the user
+// opens it again:
+//
+//   - stop: one attach runs a script inside Android that first reads the
+//     app's RUN_ANY_IN_BACKGROUND and RUN_IN_BACKGROUND app ops and its
+//     standby bucket, then force-stops it, sets both app ops to "ignore"
+//     (Android's own "background restricted": no jobs, alarms or background
+//     services) and asks for the "restricted" standby bucket. App Support
+//     exempts every app from standby (bucket 5), and Android does not move
+//     an exempted app, so the bucket is best effort and only restored when
+//     the move stuck. The previous values are kept in android-sleep.json,
+//     which survives reboots and Pulse updates;
+//   - keep asleep: while something is asleep the helper looks every few
+//     seconds which Android packages have processes (host /proc, no attach).
+//     Only when a sleeping app has one does it ask Android for its activity
+//     list. An app the user opened has an activity record (Android creates it
+//     before it starts the process, and apps cannot start activities from the
+//     background); one started by a push message or an alarm has none. An app
+//     seen running twice in a row without an activity is force-stopped again;
+//   - wake: an app with an activity was opened by the user. Its saved app ops
+//     and bucket are restored and it is dropped from the list; from then on it
+//     behaves normally until it is stopped in Pulse again;
+//   - Android restart: the boot guard (bootguard.go) sets the app ops again
+//     at each App Support start, before Android wakes the apps. Android
+//     itself keeps them and the stopped state across restarts; this is the
+//     belt to those braces.
+const (
+	sleepFile      = stateDir + "/android-sleep.json"
+	sleepInterval  = 10 * time.Second
+	sleepTimeout   = 30 * time.Second
+	sleepBgStrikes = 2 // sightings in the background before stopping again
+)
+
+var (
+	sleepOps     = []string{"RUN_ANY_IN_BACKGROUND", "RUN_IN_BACKGROUND"}
+	appopsModes  = map[string]bool{"allow": true, "ignore": true, "deny": true, "default": true, "foreground": true}
+	bucketByNum  = map[int]string{10: "active", 20: "working_set", 30: "frequent", 40: "rare", 45: "restricted"}
+	activityRe   = regexp.MustCompile(`ActivityRecord\{[0-9a-f]+ u\d+ ([A-Za-z][A-Za-z0-9_.]*)/`)
+	firstIntRe   = regexp.MustCompile(`-?\d+`)
+	errNoAndroid = fmt.Errorf("Android support is not running")
+)
+
+const bucketRestricted = 45
+
+type sleepEntry struct {
+	Since     string            `json:"since"`
+	Ops       map[string]string `json:"ops"`       // app op -> mode before Pulse changed it
+	Bucket    int               `json:"bucket"`    // standby bucket before (0: unknown)
+	SetBucket bool              `json:"setBucket"` // Pulse moved it to restricted
+}
+
+type sleepStore struct {
+	Asleep map[string]*sleepEntry `json:"asleep"`
+}
+
+type sleepMgr struct {
+	op    sync.Mutex // one round of Android commands at a time
+	mu    sync.Mutex // store and bgSeen
+	path  string
+	store sleepStore
+	// bgSeen counts the checks in a row that found a sleeping app running
+	// without an activity
+	bgSeen map[string]int
+
+	shell     func(timeout time.Duration, script string) (string, error) // sh inside Android
+	running   func() map[string]bool                                     // packages with processes
+	installed func() map[string]bool                                     // third-party packages
+}
+
+// androidShell runs a script with Android's shell inside App Support.
+func androidShell(timeout time.Duration, script string) (string, error) {
+	return runStdin(timeout, script, attachCmd, "/system/bin/sh")
+}
+
+func newSleepMgr(path string, installed func() map[string]bool) *sleepMgr {
+	m := &sleepMgr{path: path, bgSeen: map[string]int{}, shell: androidShell, running: runningAndroid, installed: installed}
+	if err := readJSONFile(path, &m.store); err != nil || m.store.Asleep == nil {
+		m.store.Asleep = map[string]*sleepEntry{}
+	}
+	for p, e := range m.store.Asleep {
+		if e == nil || !pkgRe.MatchString(p) {
+			delete(m.store.Asleep, p)
+		}
+	}
+	return m
+}
+
+func (m *sleepMgr) asleep(pkg string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.store.Asleep[pkg] != nil
+}
+
+// packages returns the sleeping packages, sorted.
+func (m *sleepMgr) packages() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.store.Asleep))
+	for p := range m.store.Asleep {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// saveLocked writes the store; m.mu is held.
+func (m *sleepMgr) saveLocked() {
+	if err := writeJSONAtomic(m.path, &m.store); err != nil {
+		log.Printf("save %s: %v", m.path, err)
+	}
+}
+
+// ---------- scripts (package names are checked with pkgRe, which allows no quotes) ----------
+
+func sleepScript(pkgs []string) string {
+	var b strings.Builder
+	for _, p := range pkgs {
+		q := "'" + p + "'"
+		b.WriteString("echo 'SFPULSE-PKG " + p + "'\n")
+		for _, op := range sleepOps {
+			b.WriteString("echo 'SFPULSE-OP " + op + "'\n/system/bin/cmd appops get " + q + " " + op + " 2>&1\n")
+		}
+		b.WriteString("echo SFPULSE-BUCKET\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
+		b.WriteString("/system/bin/am force-stop " + q + " && echo SFPULSE-STOPPED\n")
+		for _, op := range sleepOps {
+			b.WriteString("/system/bin/cmd appops set " + q + " " + op + " ignore && echo 'SFPULSE-SET " + op + "'\n")
+		}
+		b.WriteString("/system/bin/am set-standby-bucket " + q + " restricted >/dev/null 2>&1\n")
+		b.WriteString("echo SFPULSE-BUCKETNOW\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
+		b.WriteString("echo SFPULSE-END\n")
+	}
+	return b.String()
+}
+
+func wakeScript(pkg string, e *sleepEntry) string {
+	var b strings.Builder
+	q := "'" + pkg + "'"
+	for _, op := range sleepOps {
+		mode := e.Ops[op]
+		if !appopsModes[mode] {
+			mode = "default"
+		}
+		b.WriteString("/system/bin/cmd appops set " + q + " " + op + " " + mode + " >/dev/null 2>&1\n")
+	}
+	if name, ok := bucketByNum[e.Bucket]; e.SetBucket && ok {
+		b.WriteString("/system/bin/am set-standby-bucket " + q + " " + name + " >/dev/null 2>&1\n")
+	}
+	b.WriteString("echo 'SFPULSE-WOKE " + pkg + "'\n")
+	return b.String()
+}
+
+func forceStopScript(pkgs []string) string {
+	var b strings.Builder
+	for _, p := range pkgs {
+		b.WriteString("/system/bin/am force-stop '" + p + "' >/dev/null 2>&1\n")
+	}
+	return b.String()
+}
+
+// sleepReapplyLines sets the app ops of the sleeping apps again; the boot
+// guard runs them at each App Support start. No force-stop: Android keeps
+// the stopped state across restarts and no app runs yet.
+func sleepReapplyLines(pkgs []string) string {
+	var b strings.Builder
+	for _, p := range pkgs {
+		if !pkgRe.MatchString(p) {
+			continue
+		}
+		for _, op := range sleepOps {
+			b.WriteString("/system/bin/cmd appops set '" + p + "' " + op + " ignore >/dev/null 2>&1\n")
+		}
+		b.WriteString("/system/bin/am set-standby-bucket '" + p + "' restricted >/dev/null 2>&1\n")
+	}
+	return b.String()
+}
+
+// ---------- parsing ----------
+
+type sleepResult struct {
+	ops       map[string]string
+	bucket    int
+	bucketNow int
+	stopped   bool
+	opsSet    int
+}
+
+// parseAppopsMode reads the package mode of one app op from the output of
+// "cmd appops get <pkg> <op>". Anything unclear counts as "default", which is
+// the safe value to restore.
+func parseAppopsMode(out, op string) string {
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		if !strings.HasPrefix(l, op+":") {
+			continue // also skips "Uid mode: ..." lines
+		}
+		v := strings.TrimSpace(l[len(op)+1:])
+		if i := strings.IndexAny(v, "; \t"); i >= 0 {
+			v = v[:i]
+		}
+		if appopsModes[v] {
+			return v
+		}
+	}
+	return "default"
+}
+
+func parseBucket(out string) int {
+	s := firstIntRe.FindString(out)
+	if s == "" {
+		return 0
+	}
+	n, _ := strconv.Atoi(s)
+	return n
+}
+
+func parseSleepOutput(out string) map[string]*sleepResult {
+	res := map[string]*sleepResult{}
+	var cur *sleepResult
+	section, body := "", ""
+	flush := func() {
+		if cur == nil {
+			return
+		}
+		switch {
+		case strings.HasPrefix(section, "OP "):
+			op := section[3:]
+			cur.ops[op] = parseAppopsMode(body, op)
+		case section == "BUCKET":
+			cur.bucket = parseBucket(body)
+		case section == "BUCKETNOW":
+			cur.bucketNow = parseBucket(body)
+		}
+		section, body = "", ""
+	}
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if !strings.HasPrefix(t, "SFPULSE-") {
+			body += l + "\n"
+			continue
+		}
+		flush()
+		switch {
+		case strings.HasPrefix(t, "SFPULSE-PKG "):
+			cur = &sleepResult{ops: map[string]string{}}
+			res[t[len("SFPULSE-PKG "):]] = cur
+		case cur == nil:
+		case strings.HasPrefix(t, "SFPULSE-OP "):
+			section = "OP " + t[len("SFPULSE-OP "):]
+		case t == "SFPULSE-BUCKET":
+			section = "BUCKET"
+		case t == "SFPULSE-BUCKETNOW":
+			section = "BUCKETNOW"
+		case t == "SFPULSE-STOPPED":
+			cur.stopped = true
+		case strings.HasPrefix(t, "SFPULSE-SET "):
+			cur.opsSet++
+		}
+	}
+	flush()
+	return res
+}
+
+// parseActivities returns the packages that have an activity record in the
+// output of "dumpsys activity activities".
+func parseActivities(out string) map[string]bool {
+	res := map[string]bool{}
+	for _, m := range activityRe.FindAllStringSubmatch(out, -1) {
+		res[m[1]] = true
+	}
+	return res
+}
+
+// ---------- actions ----------
+
+// put stops the packages and keeps them asleep. A package that was already
+// asleep keeps the values saved when it was first put to sleep.
+func (m *sleepMgr) put(pkgs []string) error {
+	for _, p := range pkgs {
+		if !pkgRe.MatchString(p) {
+			return fmt.Errorf("bad package name")
+		}
+	}
+	if len(pkgs) == 0 {
+		return nil
+	}
+	m.op.Lock()
+	defer m.op.Unlock()
+	out, err := m.shell(sleepTimeout+time.Duration(len(pkgs))*5*time.Second, sleepScript(pkgs))
+	res := parseSleepOutput(out)
+	var failed []string
+	m.mu.Lock()
+	for _, p := range pkgs {
+		r := res[p]
+		if r == nil || !r.stopped {
+			failed = append(failed, p)
+			continue
+		}
+		if r.opsSet < len(sleepOps) {
+			log.Printf("asleep: %s stopped, but Android refused %d of its background app ops; it is kept asleep by stopping it again",
+				p, len(sleepOps)-r.opsSet)
+		}
+		if m.store.Asleep[p] == nil {
+			m.store.Asleep[p] = &sleepEntry{Since: time.Now().Format(time.RFC3339), Ops: r.ops, Bucket: r.bucket,
+				SetBucket: r.bucket != 0 && r.bucket != bucketRestricted && r.bucketNow == bucketRestricted}
+		}
+		delete(m.bgSeen, p)
+		log.Printf("asleep: %s (standby bucket %d -> %d)", p, r.bucket, r.bucketNow)
+	}
+	m.saveLocked()
+	m.mu.Unlock()
+	if len(failed) > 0 {
+		if err != nil && len(res) == 0 {
+			return errNoAndroid
+		}
+		return fmt.Errorf("could not stop %s: %s", strings.Join(failed, ", "), strings.TrimSpace(lastLine(out)))
+	}
+	return nil
+}
+
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		return s[i+1:]
+	}
+	return s
+}
+
+// wakeLocked restores a package the user opened; m.op is held.
+func (m *sleepMgr) wakeLocked(pkg string) {
+	m.mu.Lock()
+	e := m.store.Asleep[pkg]
+	m.mu.Unlock()
+	if e == nil {
+		return
+	}
+	out, _ := m.shell(sleepTimeout, wakeScript(pkg, e))
+	if !strings.Contains(out, "SFPULSE-WOKE "+pkg) {
+		log.Printf("asleep: %s was opened, restoring its background settings failed (tried again next time): %s",
+			pkg, strings.TrimSpace(out))
+		return
+	}
+	m.mu.Lock()
+	delete(m.store.Asleep, pkg)
+	delete(m.bgSeen, pkg)
+	m.saveLocked()
+	m.mu.Unlock()
+	log.Printf("asleep: %s opened by the user, awake again", pkg)
+}
+
+// check is one round of keeping apps asleep (see the top of this file). It
+// asks nothing of Android unless a sleeping app has a process.
+func (m *sleepMgr) check() {
+	m.op.Lock()
+	defer m.op.Unlock()
+	pkgs := m.packages()
+	if len(pkgs) == 0 {
+		return
+	}
+	if inst := m.installed(); len(inst) > 0 {
+		m.mu.Lock()
+		dropped := false
+		for _, p := range pkgs {
+			if !inst[p] {
+				delete(m.store.Asleep, p)
+				delete(m.bgSeen, p)
+				dropped = true
+				log.Printf("asleep: %s is no longer installed, forgotten", p)
+			}
+		}
+		if dropped {
+			m.saveLocked()
+		}
+		m.mu.Unlock()
+	}
+	run := m.running()
+	var live []string
+	m.mu.Lock()
+	for _, p := range pkgs {
+		if m.store.Asleep[p] == nil {
+			continue
+		}
+		if run[p] {
+			live = append(live, p)
+		} else {
+			delete(m.bgSeen, p)
+		}
+	}
+	m.mu.Unlock()
+	if len(live) == 0 {
+		return
+	}
+	out, err := m.shell(sleepTimeout, "/system/bin/dumpsys activity activities\n")
+	if err != nil && !strings.Contains(out, "ActivityRecord") {
+		return // App Support is going away or not answering: next round
+	}
+	acts := parseActivities(out)
+	var again []string
+	for _, p := range live {
+		if acts[p] {
+			m.wakeLocked(p)
+			continue
+		}
+		m.mu.Lock()
+		m.bgSeen[p]++
+		if m.bgSeen[p] >= sleepBgStrikes {
+			again = append(again, p)
+			delete(m.bgSeen, p)
+		}
+		m.mu.Unlock()
+	}
+	if len(again) > 0 {
+		_, _ = m.shell(sleepTimeout, forceStopScript(again))
+		log.Printf("asleep: started in the background, stopped again: %s", strings.Join(again, ", "))
+	}
+}
+
+// loop runs check every few seconds for as long as the helper runs.
+func (m *sleepMgr) loop() {
+	for {
+		time.Sleep(sleepInterval)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("asleep: panic: %v", r)
+				}
+			}()
+			m.check()
+		}()
+	}
+}
+
+// wakeAllScript restores every sleeping app; used when Pulse is removed.
+func wakeAllScript(st sleepStore) string {
+	var b strings.Builder
+	for p, e := range st.Asleep {
+		if e != nil && pkgRe.MatchString(p) {
+			b.WriteString(wakeScript(p, e))
+		}
+	}
+	return b.String()
+}
