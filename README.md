@@ -11,7 +11,7 @@ Android phones can tell you which apps used your battery since the last charge. 
 - **Network**: which app is connected where right now, with web addresses shown as names.
 - **Services**: what runs in the background, with restart and stop for the ones that are safe to touch. Core parts of the system are locked.
 - **Startup**: switch background services and Android apps on or off at boot. An Android app you switched off stays off, even when the app switches itself back on behind your back: Pulse switches it off again each time Android starts, before Android wakes the apps.
-- **Heat**: the temperature of every part of the phone that has a sensor, with plain names (battery, processor, graphics, 5G amplifier, phone surface and so on), a Normal, Warm or Hot rating for each, and a short explanation of what each part does.
+- **Heat**: the temperature of every part of the phone that has a sensor, with plain names (battery, processor, graphics, 5G amplifier, phone surface and so on), a Normal, Warm or Hot rating for each, and a short explanation of what each part does. The top line names the part that is closest to its own safe limit (not simply the hottest number, since parts can take different heat), also while everything is normal.
 - **Cover**: when Pulse is minimized, its cover shows the battery level, the current drain and the top three battery users.
 
 Pulse only refreshes while it is open. The small recorder that collects the battery data in the background costs about 0.04% of one processor core.
