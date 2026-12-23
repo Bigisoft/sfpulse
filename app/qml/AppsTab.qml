@@ -23,7 +23,7 @@ TabItem {
             }
             MenuItem {
                 text: qsTr("Stop all Android apps")
-                onClicked: app.confirm(qsTr("Stopping all Android apps"), app.stopApp, ["a:*"])
+                onClicked: app.confirm(qsTr("Stopping all Android apps"), app.stopApp, ["a:*"], app.stopNote("a:*"))
             }
         }
 
@@ -90,7 +90,7 @@ TabItem {
                     MenuItem {
                         text: qsTr("Stop")
                         visible: !model.locked
-                        onClicked: app.confirm(qsTr("Stopping %1").arg(model.name), app.stopApp, [model.id])
+                        onClicked: app.confirm(qsTr("Stopping %1").arg(model.name), app.stopApp, [model.id], app.stopNote(model.id))
                     }
                     MenuLabel { visible: model.locked; text: qsTr("System component, cannot be stopped") }
                     MenuItem { text: qsTr("Details"); onClicked: app.openConsumer(model.id) }

@@ -5,7 +5,8 @@ import Sailfish.Silica 1.0
 // countdown ends the action runs; a tap drops it. Pulse's own, in place of
 // Silica's remorse popup, whose countdown could end on the tabbed main page
 // without ever running the action, and which then stayed stuck.
-//   show(text, fn, args)  start the countdown for fn(args...); an action still
+//   show(text, fn, args, note)  start the countdown for fn(args...), with an
+//                   optional short note under the text; an action still
 //                   waiting runs first. Pass a function of a long-lived object
 //                   (the app) plus its arguments, not a closure made in a
 //                   delegate or context menu: those are destroyed when the menu
@@ -24,9 +25,10 @@ Item {
     property real _left: 1.0   // share of the countdown still to go
     readonly property real _inset: Screen.hasCutouts ? Screen.topCutout.height : 0
 
-    function show(text, fn, args) {
+    function show(text, fn, args, note) {
         finish()
         label.text = text
+        noteLabel.text = note === undefined ? "" : note
         _fn = fn
         _args = args === undefined ? [] : args
         countdown.restart()
@@ -80,6 +82,16 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             truncationMode: TruncationMode.Fade
             textFormat: Text.PlainText
+            color: Theme.highlightColor
+        }
+        Label {
+            id: noteLabel
+            width: parent.width
+            visible: text.length > 0
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            font.pixelSize: Theme.fontSizeExtraSmall
             color: Theme.highlightColor
         }
         Label {

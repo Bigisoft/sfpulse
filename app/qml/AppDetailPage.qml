@@ -206,14 +206,18 @@ Page {
                         // not when the action runs because the page is being left
                         if (pageStack.currentPage === page && !pageStack.busy)
                             pageStack.pop()
-                    })
+                    }, [], app.stopNote(id))
                 }
             }
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter
                 visible: !page.special && !!page.d && !page.d.locked && !page.d.running
                          && (page.d.kind === "android" || page.d.kind === "sailfish")
-                text: qsTr("Not running")
+                text: page.d && page.d.asleep ? qsTr("Asleep until you open it, no notifications until then")
+                                              : qsTr("Not running")
+                width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryColor
             }

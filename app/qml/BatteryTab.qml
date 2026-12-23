@@ -126,7 +126,8 @@ TabItem {
             icon: model.icon
             fraction: model.pct / list.maxPct
             valueText: (model.pct < 1 ? "<1" : Math.round(model.pct)) + "%"
-            subtitle: (model.kind === "standby" ? qsTr("%1 screen off").arg(app.duration(model.bg)) + "  |  "
+            subtitle: (model.asleep ? qsTr("Asleep") + "  |  " : "")
+                      + (model.kind === "standby" ? qsTr("%1 screen off").arg(app.duration(model.bg)) + "  |  "
                        : model.fg > 0 ? qsTr("%1 active").arg(app.duration(model.fg)) + "  |  " : "")
                       + qsTr("%1 mAh").arg(Math.round(model.mah))
             onClicked: app.openConsumer(model.id)
@@ -138,7 +139,7 @@ TabItem {
                         text: qsTr("Stop")
                         onClicked: {
                             var id = model.id
-                            app.confirm(qsTr("Stopping %1").arg(model.name), app.stopApp, [id])
+                            app.confirm(qsTr("Stopping %1").arg(model.name), app.stopApp, [id], app.stopNote(id))
                         }
                     }
                 }

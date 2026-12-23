@@ -304,11 +304,19 @@ ApplicationWindow {
         })
     }
 
+    // what stopping an app means, for the countdown bar: an Android app stays
+    // asleep until it is opened again (the helper's sleep.go)
+    function stopNote(id) {
+        if (id === "a:*")
+            return qsTr("They stay asleep until you open them, with no notifications until then")
+        return id.indexOf("a:") === 0 ? qsTr("Stays asleep until you open it, with no notifications until then") : ""
+    }
+
     // asks with a countdown bar on the main page ("tap to undo"), then runs
     // fn(args...); fn must be one of the app's functions (see ConfirmBar.qml)
-    function confirm(text, fn, args) {
+    function confirm(text, fn, args, note) {
         if (mainPage && mainPage.confirmBar)
-            mainPage.confirmBar.show(text, fn, args)
+            mainPage.confirmBar.show(text, fn, args, note)
         else
             fn.apply(null, args === undefined ? [] : args)
     }
