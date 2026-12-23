@@ -8,6 +8,7 @@ TabItem {
     property real topMargin
 
     flickable: list
+    TopKeeper { view: list }
 
     SilicaListView {
         id: list

@@ -10,6 +10,7 @@ TabItem {
     readonly property var info: app.appsInfo
 
     flickable: list
+    TopKeeper { view: list }
 
     SilicaListView {
         id: list

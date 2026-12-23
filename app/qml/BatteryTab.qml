@@ -11,6 +11,7 @@ TabItem {
     signal replay()
 
     flickable: list
+    TopKeeper { view: list }
 
     SilicaListView {
         id: list

@@ -15,6 +15,7 @@ TabItem {
     }
 
     flickable: list
+    TopKeeper { view: list }
 
     SilicaListView {
         id: list

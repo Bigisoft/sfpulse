@@ -9,6 +9,7 @@ TabItem {
     readonly property var t: app.temps
 
     flickable: list
+    TopKeeper { view: list }
 
     function levelColor(level) {
         return level === "hot" ? Theme.errorColor
