@@ -1,9 +1,11 @@
 name: rpm
 
-# Builds the aarch64 RPM. A pushed version tag (v1.2.3) attaches it to that
-# release; a manual run only keeps it as a downloadable artifact.
+# Tests the helper and builds the aarch64 RPM. A pushed version tag (v1.2.3)
+# attaches it to that release; a pushed branch or a manual run only keeps it as
+# a downloadable artifact.
 on:
   push:
+    branches: ['**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -22,6 +24,12 @@ jobs:
         with:
           go-version-file: helper/go.mod
       - run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Test the helper
+        run: |
+          cd helper
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test ./...
       - name: Build the helper
         run: |
           mkdir -p src/qml
