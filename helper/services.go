@@ -13,9 +13,147 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// Our own add-on services.
-var addonNames = map[string]bool{
-	"sftorch": true, "sfeq": true, "sfalarmkeys": true, "sfbridge": true, "sfwallhaven": true, "sfpulse": true,
+// Our own add-ons. Each registers for update checks in reposDir with one
+// line "<package> <owner/repo> <title>"; that list is read at each call, so
+// a newly installed add-on shows up without a Pulse update. builtinAddons is
+// the fallback when the directory is missing.
+const reposDir = "/usr/share/sfupdate/repos.d"
+
+var builtinAddons = addonSet{
+	"sftorch": "Flashlight", "sfeq": "Equalizer", "sfalarmkeys": "Alarm keys", "sfbridge": "Watch bridge",
+	"sfwallhaven": "Wallhaven", "sfpulse": "Pulse",
+}
+
+// addonNamesShown are the Startup names of the add-on services that have one
+// nicer than their package title.
+var addonNamesShown = map[string]string{
+	"sftorch": "Flashlight", "sfalarmkeys": "Alarm keys", "sfbridge": "Notification bridge",
+	"sfeq": "Equalizer", "sfwallhaven": "Wallpapers",
+}
+
+var addonPkgRe = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+
+// addonSet maps an add-on package to its title.
+type addonSet map[string]string
+
+func (a addonSet) has(pkg string) bool { _, ok := a[pkg]; return ok }
+
+// of tells which add-on a unit belongs to: "<pkg>.service" or
+// "<pkg>-<part>.service", but not the update checks ("<pkg>-update").
+func (a addonSet) of(unit string) (pkg string, ok bool) {
+	base := unitBase(unit)
+	if strings.HasSuffix(base, "-update") {
+		return "", false
+	}
+	if a.has(base) {
+		return base, true
+	}
+	if i := strings.IndexByte(base, '-'); i > 0 && a.has(base[:i]) {
+		return base[:i], true
+	}
+	return "", false
+}
+
+func readAddons(dir string) addonSet {
+	a := addonSet{}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		if f.IsDir() || !addonPkgRe.MatchString(f.Name()) {
+			continue
+		}
+		fs := strings.Fields(readTrim(filepath.Join(dir, f.Name())))
+		if len(fs) < 2 || fs[0] != f.Name() {
+			continue
+		}
+		title := f.Name()
+		if len(fs) > 2 {
+			title = strings.Join(fs[2:], " ")
+		}
+		a[f.Name()] = title
+	}
+	if len(a) == 0 {
+		return builtinAddons
+	}
+	return a
+}
+
+var (
+	unitDirs = map[string][]string{
+		"system": {"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"},
+		"user":   {"/etc/systemd/user", "/usr/lib/systemd/user"},
+	}
+	// a package that puts its own wants link here starts the unit whatever
+	// is enabled, and a disable cannot change that
+	vendorDirs = map[string][]string{
+		"system": {"/usr/lib/systemd/system", "/lib/systemd/system"},
+		"user":   {"/usr/lib/systemd/user"},
+	}
+)
+
+func vendorWanted(scope, unit string, dirs map[string][]string) bool {
+	for _, d := range dirs[scope] {
+		if m, _ := filepath.Glob(filepath.Join(d, "*.wants", unit)); len(m) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// unitDescription reads Description= of a unit file, without a trailing
+// " (<package>)".
+func unitDescription(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 1<<16 {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimSpace(l)
+		if strings.HasPrefix(l, "Description=") {
+			d := strings.TrimSpace(strings.TrimPrefix(l, "Description="))
+			if i := strings.LastIndex(d, " ("); i > 0 && strings.HasSuffix(d, ")") {
+				d = d[:i]
+			}
+			return d
+		}
+	}
+	return ""
+}
+
+// discoverAddonUnits lists the add-ons' services for the Startup tab. Pulse's
+// own helper is left out: switching it off at boot belongs in Settings.
+func discoverAddonUnits(a addonSet, dirs, vendor map[string][]string) []bootUnit {
+	var out []bootUnit
+	seen := map[string]bool{}
+	for _, scope := range []string{"system", "user"} {
+		for _, d := range dirs[scope] {
+			files, _ := filepath.Glob(filepath.Join(d, "*.service"))
+			sort.Strings(files)
+			for _, f := range files {
+				unit := filepath.Base(f)
+				pkg, ok := a.of(unit)
+				if !ok || unit == "sfpulse.service" || seen[scope+":"+unit] || !unitRe.MatchString(unit) {
+					continue
+				}
+				seen[scope+":"+unit] = true
+				name := ""
+				if unitBase(unit) == pkg {
+					name = addonNamesShown[pkg]
+					if name == "" {
+						name = a[pkg]
+					}
+				}
+				if name == "" {
+					name = unitDescription(f)
+				}
+				if name == "" {
+					name = unitBase(unit)
+				}
+				out = append(out, bootUnit{scope: scope, unit: unit, name: name, icon: "icon-m-setting",
+					group: "addons", pkg: pkg, fixed: vendorWanted(scope, unit, vendor)})
+			}
+		}
+	}
+	return out
 }
 
 // Optional units outside the add-ons that may be restarted or stopped. Everything
@@ -29,10 +167,12 @@ func unitBase(unit string) string {
 	return strings.TrimSuffix(strings.TrimSuffix(unit, ".service"), ".socket")
 }
 
-func serviceLocked(scope, unit string) bool {
-	name := unitBase(unit)
-	if addonNames[name] {
-		return name == "sfpulse" // stopping the helper would stop this app
+// serviceLocked: core services, Pulse's own helper (stopping it would stop
+// this app) and add-on units their package wires in directly (guards that
+// must run) cannot be restarted or stopped here.
+func serviceLocked(scope, unit string, addons addonSet) bool {
+	if _, ok := addons.of(unit); ok {
+		return unit == "sfpulse.service" || vendorWanted(scope, unit, vendorDirs)
 	}
 	return !unlockedUnits[scope+":"+unit]
 }
@@ -94,6 +234,7 @@ func (h *helper) servicesReply() servicesJSON {
 		conn  *dbus.Conn
 	}
 	rep := servicesJSON{OK: true, Services: []serviceJSON{}}
+	addons := readAddons(reposDir)
 	var rows []serviceJSON
 	for _, s := range []src{{"system", h.sys}, {"user", h.sess}} {
 		units, err := listUnits(s.conn)
@@ -105,15 +246,16 @@ func (h *helper) servicesReply() servicesJSON {
 				continue
 			}
 			g := s.scope
-			if addonNames[unitBase(u.Name)] {
+			_, isAddon := addons.of(u.Name)
+			if isAddon {
 				g = "addons"
 			}
 			desc := u.Desc
-			if i := strings.LastIndex(desc, " ("); i > 0 && strings.HasSuffix(desc, ")") && addonNames[unitBase(u.Name)] {
+			if i := strings.LastIndex(desc, " ("); i > 0 && strings.HasSuffix(desc, ")") && isAddon {
 				desc = desc[:i] // "Flashlight ... (sftorch)": the name is already the title
 			}
 			rows = append(rows, serviceJSON{ID: s.scope + ":" + u.Name, Unit: u.Name, Scope: s.scope,
-				Name: unitBase(u.Name), Desc: desc, State: u.Sub, Locked: serviceLocked(s.scope, u.Name), Group: g})
+				Name: unitBase(u.Name), Desc: desc, State: u.Sub, Locked: serviceLocked(s.scope, u.Name, addons), Group: g})
 		}
 	}
 	if len(rows) == 0 {
@@ -171,7 +313,7 @@ func (h *helper) serviceAction(id, action string) error {
 	if !ok || !strings.HasSuffix(unit, ".service") {
 		return fmt.Errorf("unknown service")
 	}
-	if serviceLocked(scope, unit) {
+	if serviceLocked(scope, unit, readAddons(reposDir)) {
 		return fmt.Errorf("%s is a core service and cannot be stopped", unitBase(unit))
 	}
 	method := ""
@@ -214,27 +356,38 @@ func (h *helper) serviceAction(id, action string) error {
 
 type bootUnit struct {
 	scope, unit, name, icon, group string
+	pkg                            string // the add-on it belongs to
+	fixed                          bool   // its package starts it directly: shown, but cannot be switched
 }
 
-// bootUnits are the units the Startup tab shows; only the non-core ones can
-// be switched. SSH is deliberately not here: whether sshd starts is never
-// changed by this helper, which answers anyone on the user's session bus.
+// addonIcons are theme icons for add-ons without an app of their own.
+var addonIcons = map[string]string{
+	"sftorch": "icon-m-flashlight", "sfalarmkeys": "icon-m-alarm", "sfbridge": "icon-m-notifications",
+	"sfeq": "icon-m-levels", "sfwallhaven": "icon-m-image", "sfvolume": "icon-m-speaker", "sfbar": "icon-m-home",
+}
+
+// bootUnits are the units the Startup tab shows: the add-ons' services
+// (found on the phone, see discoverAddonUnits) and a fixed list of core
+// units that are only shown. SSH is deliberately not here: whether sshd
+// starts is never changed by this helper, which answers anyone on the user's
+// session bus.
 func bootUnits() []bootUnit {
-	return []bootUnit{
-		{"system", "sftorch.service", "Flashlight", "icon-m-flashlight", "addons"},
-		{"system", "sfalarmkeys.service", "Alarm keys", "icon-m-alarm", "addons"},
-		{"system", "sfbridge.service", "Notification bridge", "icon-m-notifications", "addons"},
-		{"user", "sfeq.service", "Equalizer", "icon-m-levels", "addons"},
-		{"user", "sfwallhaven.service", "Wallpapers", "icon-m-image", "addons"},
-		{"system", "connman.service", "Connection manager", "icon-m-wlan", "core"},
-		{"system", "ofono.service", "Mobile network", "icon-m-mobile-network", "core"},
-		{"system", "mce.service", "Mode control", "icon-m-diagnostic", "core"},
-		{"system", "dsme.service", "Device state", "icon-m-device-lock", "core"},
-		{"system", "bluetooth.service", "Bluetooth", "icon-m-bluetooth", "core"},
-		{"system", "appsupport@" + userName + ".service", "Android App Support", "icon-m-android", "core"},
-		{"user", "lipstick.service", "Home screen", "icon-m-home", "core"},
-		{"user", "pulseaudio.service", "Sound", "icon-m-speaker", "core"},
+	out := discoverAddonUnits(readAddons(reposDir), unitDirs, vendorDirs)
+	for i := range out {
+		if ic := addonIcons[out[i].pkg]; ic != "" {
+			out[i].icon = ic
+		}
 	}
+	return append(out, []bootUnit{
+		{scope: "system", unit: "connman.service", name: "Connection manager", icon: "icon-m-wlan", group: "core"},
+		{scope: "system", unit: "ofono.service", name: "Mobile network", icon: "icon-m-mobile-network", group: "core"},
+		{scope: "system", unit: "mce.service", name: "Mode control", icon: "icon-m-diagnostic", group: "core"},
+		{scope: "system", unit: "dsme.service", name: "Device state", icon: "icon-m-device-lock", group: "core"},
+		{scope: "system", unit: "bluetooth.service", name: "Bluetooth", icon: "icon-m-bluetooth", group: "core"},
+		{scope: "system", unit: "appsupport@" + userName + ".service", name: "Android App Support", icon: "icon-m-android", group: "core"},
+		{scope: "user", unit: "lipstick.service", name: "Home screen", icon: "icon-m-home", group: "core"},
+		{scope: "user", unit: "pulseaudio.service", name: "Sound", icon: "icon-m-speaker", group: "core"},
+	}...)
 }
 
 func unitFileExists(scope, unit string) bool {
@@ -304,13 +457,13 @@ func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 			continue
 		}
 		name, icon := b.name, b.icon
-		if strings.HasPrefix(b.unit, "sf") {
-			if a, ok := h.procs.ix.sfByID["s:"+unitBase(b.unit)]; ok && a.icon != "" {
+		if b.pkg != "" {
+			if a, ok := h.procs.ix.sfByID["s:"+b.pkg]; ok && a.icon != "" {
 				icon = a.icon // the add-on's own app icon
 			}
 		}
 		it := startupJSON{ID: b.scope + ":" + b.unit, Kind: "service", Group: b.group, Name: name,
-			Desc: b.unit, Icon: icon, On: on, Locked: b.group == "core"}
+			Desc: b.unit, Icon: icon, On: on || b.fixed, Locked: b.group == "core" || b.fixed}
 		if b.group == "core" {
 			core = append(core, it)
 		} else {
@@ -325,7 +478,7 @@ func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 // setUnitStartup enables or disables an add-on or extra unit at boot.
 func (h *helper) setUnitStartup(scope, unit string, on bool) (bool, error) {
 	b := findBootUnit(scope, unit)
-	if b == nil || b.group == "core" {
+	if b == nil || b.group == "core" || b.fixed {
 		return false, fmt.Errorf("%s cannot be changed", unitBase(unit))
 	}
 	verb := "disable"
