@@ -16,8 +16,10 @@ package main
 //     limit_disable (stop level, 90) and limit_enable (charge again below, 85).
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -87,8 +89,11 @@ func readChargeLimit(c *dbus.Conn) (limit, resume int) {
 	}
 	get := func(key string) (int, bool) {
 		var v dbus.Variant
+		// a short timeout: this runs in the helper's main loop
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		err := c.Object("com.nokia.mce", "/com/nokia/mce/request").
-			Call("com.nokia.mce.request.get_config", 0, dbus.ObjectPath("/system/osso/dsm/charging/"+key)).Store(&v)
+			CallWithContext(ctx, "com.nokia.mce.request.get_config", 0, dbus.ObjectPath("/system/osso/dsm/charging/"+key)).Store(&v)
 		if err != nil {
 			return 0, false
 		}

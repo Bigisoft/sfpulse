@@ -110,6 +110,7 @@ TabItem {
                 width: parent.width - 2 * x
                 points: root.b ? root.b.curve : []
                 duration: root.b ? Math.max(1, root.b.elapsed) : 1
+                endLabel: root.prev ? qsTr("Next full charge") : qsTr("Now")
                 Connections { target: root; onReplay: chart.replay() }
             }
 

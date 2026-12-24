@@ -9,6 +9,7 @@ Item {
 
     property var points: []
     property real duration: 1            // seconds covered by the x axis
+    property string endLabel: qsTr("Now") // under the right end of the axis
     property color lineColor: Theme.highlightColor
     // charging stretches: green, darker on a light ambience
     property color chargeColor: Theme.colorScheme === Theme.LightOnDark ? "#4caf50" : "#2e7d32"
@@ -178,7 +179,7 @@ Item {
         }
         Label {
             anchors.right: parent.right
-            text: qsTr("Now")
+            text: chart.endLabel
             font.pixelSize: Theme.fontSizeTiny; color: Theme.secondaryColor
         }
     }
