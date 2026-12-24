@@ -251,14 +251,39 @@ var protectedPackages = map[string]bool{
 	"com.google.android.gms":   true,
 }
 
+// knownPackage names an Android package that has no launcher entry, or whose
+// launcher name misleads for the whole app, and the package whose launcher
+// icon it borrows ("" for its own).
+type knownPackage struct {
+	name     string
+	iconFrom string
+}
+
+const microG = "com.google.android.gms"
+
+var knownPackages = map[string]knownPackage{
+	microG:                     {"microG", ""}, // launcher: "microG Settings"
+	"com.android.vending":      {"microG Companion", microG},
+	"com.google.android.gsf":   {"microG Services Framework", microG},
+	"app.revanced.android.gms": {"ReVanced microG", microG},
+	"org.sfbridge":             {"Notification bridge", ""}, // launcher: "Sailfish"
+}
+
 func (ix *appIndex) androidMeta(pkg string) appMeta {
-	if m, ok := ix.android[pkg]; ok {
-		if m.Name == "" {
-			m.Name = pkg
-		}
-		return m
+	m, ok := ix.android[pkg]
+	if !ok {
+		m = appMeta{Kind: "android", Desc: pkg}
 	}
-	return appMeta{Kind: "android", Name: pkg, Icon: "", Desc: pkg}
+	if k, ok := knownPackages[pkg]; ok {
+		m.Name = k.name
+		if k.iconFrom != "" {
+			m.Icon = ix.android[k.iconFrom].Icon
+		}
+	}
+	if m.Name == "" {
+		m.Name = pkg
+	}
+	return m
 }
 
 // meta describes a group id for the UI.
