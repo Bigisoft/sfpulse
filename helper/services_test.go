@@ -36,12 +36,12 @@ func TestReadAddons(t *testing.T) {
 func TestAddonOf(t *testing.T) {
 	a := addonSet{"sfbar": "Top bar", "sfvolume": "sfvolume", "sfpulse": "Pulse"}
 	cases := map[string]string{
-		"sfbar-guard.service":     "sfbar",
-		"sfvolume-bt.service":     "sfvolume",
-		"sfpulse.service":         "sfpulse",
-		"sfbar-update.service":    "", // the update checks are not add-on services to switch
-		"sfbarista.service":       "",
-		"bluetooth.service":       "",
+		"sfbar-guard.service":  "sfbar",
+		"sfvolume-bt.service":  "sfvolume",
+		"sfpulse.service":      "sfpulse",
+		"sfbar-update.service": "", // the update checks are not add-on services to switch
+		"sfbarista.service":    "",
+		"bluetooth.service":    "",
 	}
 	for unit, want := range cases {
 		if got, _ := a.of(unit); got != want {

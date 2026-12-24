@@ -184,10 +184,10 @@ func TestScaleOfAnEndedPeriodUsesTheGauge(t *testing.T) {
 
 func TestUsbType(t *testing.T) {
 	cases := map[string]string{
-		"Unknown SDP [DCP] CDP":         "DCP",
-		"[Unknown] SDP DCP CDP PD":      "",
-		"Unknown SDP DCP CDP [PD_PPS]":  "PD_PPS",
-		"":                              "",
+		"Unknown SDP [DCP] CDP":        "DCP",
+		"[Unknown] SDP DCP CDP PD":     "",
+		"Unknown SDP DCP CDP [PD_PPS]": "PD_PPS",
+		"":                             "",
 	}
 	for in, want := range cases {
 		if got := parseUsbType(in); got != want {
