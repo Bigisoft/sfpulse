@@ -7,6 +7,15 @@ import Nemo.DBus 2.0
 ApplicationWindow {
     id: app
     ConfigurationValue { id: updateChecks; key: "/apps/sfupdate/enabled"; defaultValue: true }
+    // view choices, kept across restarts
+    ConfigurationGroup {
+        id: settings
+        path: "/apps/sfpulse"
+        property string appsSort: "mem"
+        property bool hideLocal: false
+        property bool servicesByCpu: false
+        property bool showCore: false
+    }
 
     // Never name root properties enabled, active, width, ... (silently blanks the app).
     property bool helperUp: false        // the last call reached the helper
@@ -23,15 +32,17 @@ ApplicationWindow {
         return 0
     }
     property var battery: null           // last good Battery() reply
+    property var prevBattery: null       // last PreviousBattery() reply
+    property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
     property var appsInfo: null          // last Apps() reply without the list
-    property string appsSort: "mem"
+    property alias appsSort: settings.appsSort
     property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
     property int netConnCount: 0
-    property bool hideLocal: false
-    property bool servicesByCpu: false
+    property alias hideLocal: settings.hideLocal
+    property alias servicesByCpu: settings.servicesByCpu
     property string serviceFilter: ""
-    property bool showCore: false
+    property alias showCore: settings.showCore
     property var mainPage: null
     property var busy: ({})              // method -> call in flight
 
@@ -131,9 +142,67 @@ ApplicationWindow {
             if (!r.ok)
                 return
             battery = r
-            syncModel(consumersModel, r.consumers, "id")
+            if (!showPrev)
+                syncModel(consumersModel, r.consumers, "id")
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
+        if (showPrev)
+            refreshPrevious()
+    }
+    function refreshPrevious() {
+        call("PreviousBattery", [], function (r) {
+            if (!r.ok)
+                return
+            prevBattery = r
+            if (showPrev)
+                syncModel(consumersModel, r.consumers, "id")
+        })
+    }
+    onShowPrevChanged: {
+        var r = showPrev ? prevBattery : battery
+        syncModel(consumersModel, r ? r.consumers : [], "id")
+        if (showPrev)
+            refreshPrevious()
+        else
+            refreshBattery()
+    }
+    // wakes a sleeping Android app without opening it; done(ok) after the reply
+    function wakeApp(id, done) {
+        call("WakeApp", [{ "type": "s", "value": id }], function (r) {
+            if (!r.ok)
+                Notices.show(plain(r.error), Notice.Short)
+            if (done)
+                done(r.ok)
+        }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
+    }
+    // plain words for why Android keeps starting a sleeping app (the helper's
+    // sleep.go reason)
+    function keepsWakingText(reason) {
+        switch (reason) {
+        case "autofill": return qsTr("Android keeps starting it because it is your autofill service, so Pulse no longer stops it again. Its background limits stay until you open it.")
+        case "accessibility": return qsTr("Android keeps starting it because it is turned on under accessibility, so Pulse no longer stops it again. Its background limits stay until you open it.")
+        case "notifications": return qsTr("Android keeps starting it because it may read your notifications, so Pulse no longer stops it again. Its background limits stay until you open it.")
+        case "keyboard": return qsTr("Android keeps starting it because it is your keyboard, so Pulse no longer stops it again. Its background limits stay until you open it.")
+        }
+        return qsTr("Android keeps starting it, so Pulse no longer stops it again. Its background limits stay until you open it.")
+    }
+    // charger kind from the helper's usb_type
+    function chargerName(c) {
+        if (!c || !c.online)
+            return ""
+        var t = c.type === "SDP" ? qsTr("USB port")
+              : c.type === "CDP" ? qsTr("USB charging port")
+              : c.type === "DCP" ? qsTr("Wall charger")
+              : c.type === "PD" ? qsTr("USB-C Power Delivery charger")
+              : c.type === "PD_PPS" ? qsTr("USB-C fast charger (PPS)")
+              : qsTr("Charger")
+        return c.fast ? qsTr("%1, fast charging").arg(t) : t
+    }
+    function openSleeping() {
+        pageStack.push(Qt.resolvedUrl("SleepingPage.qml"))
+    }
+    function openHistory() {
+        pageStack.push(Qt.resolvedUrl("HistoryPage.qml"))
     }
     function refreshApps() {
         var sort = appsSort
@@ -409,7 +478,7 @@ ApplicationWindow {
                             font.pixelSize: Theme.fontSizeSmall
                             color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
                             textFormat: Text.PlainText
-                            text: "Version " + updateAvail.value + " is available. Tap to open the download page."
+                            text: qsTr("Version %1 is available. Tap to open the download page.").arg(updateAvail.value)
                         }
                     }
 
@@ -427,12 +496,12 @@ ApplicationWindow {
 
             ListModel {
                 id: tabModel
-                ListElement { title: "Battery"; icon: "image://theme/icon-m-battery" }
-                ListElement { title: "Apps"; icon: "image://theme/icon-m-events" }
-                ListElement { title: "Network"; icon: "image://theme/icon-m-data-traffic" }
-                ListElement { title: "Services"; icon: "image://theme/icon-m-setting" }
-                ListElement { title: "Startup"; icon: "image://theme/icon-m-reboot" }
-                ListElement { title: "Heat"; icon: "image://theme/icon-m-sfpulse-thermometer" }
+                ListElement { title: qsTr("Battery"); icon: "image://theme/icon-m-battery" }
+                ListElement { title: qsTr("Apps"); icon: "image://theme/icon-m-events" }
+                ListElement { title: qsTr("Network"); icon: "image://theme/icon-m-data-traffic" }
+                ListElement { title: qsTr("Services"); icon: "image://theme/icon-m-setting" }
+                ListElement { title: qsTr("Startup"); icon: "image://theme/icon-m-reboot" }
+                ListElement { title: qsTr("Heat"); icon: "image://theme/icon-m-sfpulse-thermometer" }
             }
         }
     }

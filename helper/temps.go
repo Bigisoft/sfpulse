@@ -4,7 +4,8 @@ package main
 // non-technical user understands. Sensors of the same part (for example the
 // eight performance-core sensors) are merged into one row showing the
 // hottest of them. Zones that read 0 or nothing (idle chargers, cameras
-// that are off) are left out.
+// that are off, the phone-surface estimate this phone does not provide) are
+// left out, so a row only appears with a real reading.
 
 import (
 	"os"
@@ -71,7 +72,14 @@ type tempsJSON struct {
 }
 
 func temperaturesReply() tempsJSON {
-	zones, _ := filepath.Glob("/sys/class/thermal/thermal_zone*")
+	return temperaturesFrom("/sys/class/thermal/thermal_zone*")
+}
+
+// temperaturesFrom reads the zones matching a glob. A zone that cannot be
+// read (the phone-surface and camera zones answer "No data available" on the
+// Jolla Phone 2026) or reads 0 gets no row.
+func temperaturesFrom(glob string) tempsJSON {
+	zones, _ := filepath.Glob(glob)
 	byID := map[string]*tempItem{}
 	for _, z := range zones {
 		typ := readTrim(z + "/type")

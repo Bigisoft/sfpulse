@@ -139,6 +139,9 @@ type detailJSON struct {
 	BootKnown bool    `json:"bootKnown"`
 	BootOn    bool    `json:"bootOn"`
 	Asleep    bool    `json:"asleep"` // stopped in Pulse, stays stopped until opened
+	// Android keeps starting it, so Pulse no longer stops it again (sleep.go)
+	SleepGaveUp bool   `json:"sleepGaveUp"`
+	SleepReason string `json:"sleepReason"` // autofill, accessibility, notifications, keyboard or ""
 }
 
 func (h *helper) detailReply(id string) detailJSON {
@@ -174,8 +177,39 @@ func (h *helper) detailReply(id string) detailJSON {
 		if on, known := h.boot.state(id[2:]); known {
 			rep.BootKnown, rep.BootOn = true, on
 		}
-		rep.Asleep = h.sleep.asleep(id[2:])
+		if e := h.sleep.entry(id[2:]); e != nil {
+			rep.Asleep, rep.SleepGaveUp, rep.SleepReason = true, e.GaveUp, e.Reason
+		}
 	}
+	return rep
+}
+
+// ---------- Sleeping ----------
+
+type sleepingAppJSON struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Icon   string `json:"icon"`
+	Since  string `json:"since"` // RFC 3339
+	GaveUp bool   `json:"gaveUp"`
+	Reason string `json:"reason"`
+}
+
+type sleepingJSON struct {
+	OK   bool              `json:"ok"`
+	Apps []sleepingAppJSON `json:"apps"`
+}
+
+func (h *helper) sleepingReply() sleepingJSON {
+	rep := sleepingJSON{OK: true, Apps: []sleepingAppJSON{}}
+	for _, e := range h.sleep.list() {
+		m := h.procs.ix.androidMeta(e.Pkg)
+		rep.Apps = append(rep.Apps, sleepingAppJSON{ID: "a:" + e.Pkg, Name: m.Name, Icon: m.Icon, Since: e.Since,
+			GaveUp: e.GaveUp, Reason: e.Reason})
+	}
+	sort.SliceStable(rep.Apps, func(i, j int) bool {
+		return strings.ToLower(rep.Apps[i].Name) < strings.ToLower(rep.Apps[j].Name)
+	})
 	return rep
 }
 

@@ -9,8 +9,10 @@ Item {
 
     property var points: []
     property real duration: 1            // seconds covered by the x axis
+    property string endLabel: qsTr("Now") // under the right end of the axis
     property color lineColor: Theme.highlightColor
-    property color chargeColor: "#4caf50"   // charging stretches
+    // charging stretches: green, darker on a light ambience
+    property color chargeColor: Theme.colorScheme === Theme.LightOnDark ? "#4caf50" : "#2e7d32"
     readonly property bool hasCharge: {
         for (var i = 0; points && i < points.length; i++)
             if (points[i][2] === 2)
@@ -31,6 +33,7 @@ Item {
     implicitHeight: Theme.itemSizeHuge * 1.4
     onPointsChanged: canvas.requestPaint()
     onLineColorChanged: canvas.requestPaint()    // ambience change
+    onChargeColorChanged: canvas.requestPaint()
     onRevealChanged: canvas.requestPaint()
     Component.onCompleted: replay()
 
@@ -176,7 +179,7 @@ Item {
         }
         Label {
             anchors.right: parent.right
-            text: qsTr("Now")
+            text: chart.endLabel
             font.pixelSize: Theme.fontSizeTiny; color: Theme.secondaryColor
         }
     }

@@ -2,13 +2,16 @@
 // Jolla Phone (2026). Runs as root as the system service sfpulse.service.
 //
 //   - Once a minute it reads the battery (status, level, current, fuel gauge
-//     count), the screen state (mce signals) and the CPU time of every
-//     process, and splits the drain since the charger was unplugged into
-//     Standby, Screen, apps (by CPU share) and the system. The current and
-//     the previous discharge are kept in /var/lib/sfpulse/battery.json.
+//     count), the charger and the system charge limit, the screen state (mce
+//     signals) and the CPU time of every process, and splits the drain since
+//     the last full charge into Standby, Screen, apps (by CPU share) and the
+//     system. A period runs from one full charge to the next; the current
+//     and the previous one are kept in /var/lib/sfpulse/battery.json, a
+//     record per day and per charge in history.json.
 //   - It answers the Pulse app on the user's session bus as org.sfpulse with
-//     JSON replies: Battery, Apps, Network, Services, Startup, Detail, and
-//     the actions StopApp, ServiceAction and SetStartup. A stopped Android
+//     JSON replies: Battery, PreviousBattery, History, Apps, Sleeping,
+//     Network, Services, Startup, Detail, and the actions StopApp, WakeApp,
+//     ServiceAction and SetStartup. A stopped Android
 //     app is kept asleep until the user opens it again (sleep.go). Anything it reports
 //     as locked is refused here, whatever the app sends.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
@@ -69,12 +72,39 @@ func (a api) guard(name string, f func() string) (res string, derr *dbus.Error) 
 }
 
 func (a api) Battery() (string, *dbus.Error) {
-	status, cur := readBatteryQuick()
+	status, cur, online := readBatteryQuick()
 	pct := 0
 	if v, ok := readInt64(batDir + "/capacity"); ok {
 		pct = int(v)
 	}
-	return a.guard("Battery", func() string { return toJSON(a.h.batteryReply(status, cur, pct)) })
+	return a.guard("Battery", func() string { return toJSON(a.h.batteryReply(status, cur, pct, online)) })
+}
+
+// PreviousBattery is the period before the current one, as Battery shows it.
+func (a api) PreviousBattery() (string, *dbus.Error) {
+	return a.guard("PreviousBattery", func() string { return toJSON(a.h.previousReply()) })
+}
+
+// History is one record per day and per charge.
+func (a api) History() (string, *dbus.Error) {
+	return a.guard("History", func() string { return toJSON(a.h.historyReply()) })
+}
+
+// Sleeping lists the Android apps kept asleep.
+func (a api) Sleeping() (string, *dbus.Error) {
+	return a.guard("Sleeping", func() string { return toJSON(a.h.sleepingReply()) })
+}
+
+// WakeApp gives a sleeping Android app its normal background settings back
+// without opening it. Like opening the app, it only lifts limits Pulse set.
+func (a api) WakeApp(id string) (string, *dbus.Error) {
+	if !strings.HasPrefix(id, "a:") || !pkgRe.MatchString(id[2:]) {
+		return errJSON("unknown app"), nil
+	}
+	if err := a.h.sleep.wake(id[2:]); err != nil {
+		return errJSON(err.Error()), nil
+	}
+	return `{"ok":true}`, nil
 }
 
 // BatteryHealth does not take the helper lock: it only reads the gauge and
@@ -286,6 +316,7 @@ func main() {
 		log.Printf("App Support signals: %v", err)
 	}
 	b := readBattery()
+	b.limit, b.resume = readChargeLimit(h.sys)
 	h.mu.Lock()
 	h.minute(b) // baseline for the first interval
 	h.mu.Unlock()
@@ -309,6 +340,7 @@ func main() {
 		select {
 		case <-stop:
 			b := readBattery()
+			b.limit, b.resume = readChargeLimit(h.sys)
 			h.mu.Lock()
 			h.minute(b)
 			h.bat.save()
@@ -317,13 +349,14 @@ func main() {
 			return
 		case <-fast.C:
 			n++
-			st, cur := readBatteryQuick()
+			st, cur, online := readBatteryQuick()
 			var b batReading
 			if n%4 == 0 {
 				b = readBattery()
+				b.limit, b.resume = readChargeLimit(h.sys)
 			}
 			h.mu.Lock()
-			h.bat.sampleCurrent(st, cur)
+			h.bat.sampleCurrent(st, cur, online)
 			if n%4 == 0 {
 				h.minute(b)
 			}

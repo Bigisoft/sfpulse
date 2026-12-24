@@ -29,7 +29,7 @@ func TestFullChargeRule(t *testing.T) {
 		{60, 70, true, true}, // the charger said Full
 	}
 	for _, c := range cases {
-		if got := fullCharge(c.from, c.to, c.full); got != c.want {
+		if got := fullCharge(c.from, c.to, c.full, 0); got != c.want {
 			t.Errorf("fullCharge(%d, %d, %v) = %v, want %v", c.from, c.to, c.full, got, c.want)
 		}
 	}
