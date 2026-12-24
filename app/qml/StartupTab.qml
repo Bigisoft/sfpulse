@@ -56,7 +56,8 @@ TabItem {
         delegate: IconTextSwitch {
             id: sw
             text: app.plain(model.name)
-            description: model.locked ? qsTr("Required by the system") : app.plain(model.desc)
+            description: model.locked ? (model.group === "addons" ? qsTr("Always started by its add-on") : qsTr("Required by the system"))
+                                      : app.plain(model.desc)
             icon.source: app.iconUrl(model.icon, model.kind === "android" ? "android" : "system")
             icon.width: Theme.iconSizeMedium
             icon.height: Theme.iconSizeMedium

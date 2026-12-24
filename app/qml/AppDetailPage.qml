@@ -85,13 +85,32 @@ Page {
                 color: Theme.secondaryHighlightColor
                 font.pixelSize: Theme.fontSizeSmall
                 text: page.appId === "screen"
-                      ? qsTr("The display, touch and the part of the system that only runs while the screen is on. "
-                             + "It is the drain above standby whenever the screen was on and no app was busy.")
-                      : qsTr("The phone idling with the screen off: radios, sensors and the system keeping itself awake. "
-                             + "The rate is learned from quiet minutes with the screen off.")
+                      ? qsTr("The display, touch and the part of the system that only runs while the screen is on. It is the drain above standby whenever the screen was on and no app was busy.")
+                      : qsTr("The phone idling with the screen off: radios, sensors and the system keeping itself awake. The rate is learned from quiet minutes with the screen off.")
             }
 
-            SectionHeader { text: qsTr("Since unplug"); visible: !page.special }
+            // Standby: how well the phone slept (the helper's sleptPct and sleepBlocked)
+            DetailItem {
+                visible: page.appId === "standby" && !!app.battery && app.battery.sleptPct > 0
+                label: qsTr("Asleep with the screen off")
+                value: app.battery ? qsTr("%1% of the time").arg(Math.round(app.battery.sleptPct)) : ""
+            }
+            DetailItem {
+                visible: page.appId === "standby" && !!app.battery && app.battery.sleepBlocked > 0
+                label: qsTr("Sleep was blocked")
+                value: app.battery ? (app.battery.sleepBlocked === 1 ? qsTr("once") : qsTr("%1 times").arg(app.battery.sleepBlocked)) : ""
+            }
+            Label {
+                visible: page.appId === "standby" && !!app.battery && app.battery.sleptPct > 0
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryColor
+                text: qsTr("A phone that sleeps most of the time with the screen off uses little in standby. A low share means something kept waking it: an app, the network or a timer.")
+            }
+
+            SectionHeader { text: qsTr("Since the last full charge"); visible: !page.special }
 
             // split bar: screen-on time | background time
             Item {
@@ -215,6 +234,34 @@ Page {
                          && (page.d.kind === "android" || page.d.kind === "sailfish")
                 text: page.d && page.d.asleep ? qsTr("Asleep until you open it, no notifications until then")
                                               : qsTr("Not running")
+            }
+            // asleep, but Android keeps starting it (the helper backed off)
+            Label {
+                visible: !!page.d && page.d.asleep && page.d.sleepGaveUp
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2 * x
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryHighlightColor
+                text: page.d ? app.keepsWakingText(page.d.sleepReason) : ""
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                preferredWidth: Theme.buttonWidthMedium
+                visible: !!page.d && page.d.asleep
+                text: qsTr("Wake")
+                onClicked: app.wakeApp(page.appId, function (ok) { if (ok) page.load() })
+            }
+            Label {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !!page.d && page.d.asleep
+                width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryColor
+                text: qsTr("Wake gives it its normal background rights back without opening it")
                 width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter

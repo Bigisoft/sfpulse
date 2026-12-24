@@ -13,7 +13,7 @@ TabItem {
 
     function levelColor(level) {
         return level === "hot" ? Theme.errorColor
-             : level === "warm" ? "#e8a33d"
+             : level === "warm" ? (Theme.colorScheme === Theme.LightOnDark ? "#e8a33d" : "#a65f00")
              : Theme.highlightColor
     }
     function levelText(level) {

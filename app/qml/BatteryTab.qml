@@ -6,8 +6,18 @@ TabItem {
     id: root
 
     property real topMargin              // tab bar height; the list scrolls under the bar
-    readonly property var b: app.battery
-    readonly property bool noSession: !!b && b.elapsed === 0 && b.consumers.length === 0
+    readonly property bool prev: app.showPrev
+    readonly property var b: prev ? app.prevBattery : app.battery
+    readonly property var live: app.battery   // charger and drain now, also while the previous period is shown
+    readonly property bool noSession: !prev && !!b && b.elapsed === 0 && b.consumers.length === 0
+    readonly property bool noPrev: prev && !!b && b.since === 0
+
+    function dateText(t) {
+        return Qt.formatDateTime(new Date(t * 1000), "d MMM hh:mm")
+    }
+    function rateText(r) {
+        return r <= 0 ? "" : qsTr("%1% per hour").arg(r < 10 ? r.toFixed(1) : Math.round(r))
+    }
     signal replay()
 
     flickable: list
@@ -27,15 +37,27 @@ TabItem {
                 onClicked: updateChecks.value = !(updateChecks.value !== false)
             }
             MenuItem { text: qsTr("About the estimate"); onClicked: app.showEstimateInfo() }
+            MenuItem { text: qsTr("History"); onClicked: app.openHistory() }
+            MenuItem { text: qsTr("Sleeping apps"); onClicked: app.openSleeping() }
+            MenuItem {
+                text: root.prev ? qsTr("Show the current period") : qsTr("Show the previous period")
+                onClicked: { app.showPrev = !app.showPrev; root.replay() }
+            }
             MenuItem { text: qsTr("Refresh"); onClicked: { app.refreshBattery(); root.replay() } }
         }
 
         header: Column {
             width: list.width
-            visible: !!root.b && !root.noSession
+            visible: !!root.b && !root.noSession && !root.noPrev
             height: visible ? implicitHeight : root.topMargin
 
             Item { width: 1; height: root.topMargin }
+
+            SectionHeader {
+                visible: root.prev
+                text: root.prev && root.b ? qsTr("Previous period, %1 to %2").arg(root.dateText(root.b.since))
+                                            .arg(root.dateText(root.b.endTime)) : ""
+            }
 
             Item {
                 width: parent.width
@@ -57,7 +79,11 @@ TabItem {
                     Label {
                         width: parent.width
                         truncationMode: TruncationMode.Fade
-                        text: !root.b ? "" : root.b.charging ? (root.b.full ? qsTr("Fully charged") : qsTr("Charging"))
+                        text: !root.b ? "" : root.prev ? qsTr("%1 on battery").arg(app.duration(root.b.onBattery))
+                              : root.b.charging ? (root.b.full ? qsTr("Fully charged")
+                                                   : root.b.charger.atLimit ? qsTr("Charged to the limit")
+                                                   : root.b.status !== "Charging" ? qsTr("Plugged in, not charging")
+                                                   : qsTr("Charging"))
                               : qsTr("%1 on battery").arg(app.duration(root.b.onBattery))
                     }
                     Label {
@@ -66,8 +92,11 @@ TabItem {
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.secondaryColor
                         text: !root.b ? ""
+                              : root.prev ? qsTr("from %1% down to %2%").arg(root.b.startPct).arg(root.b.pct)
                               : root.b.charging ? (root.b.elapsed > 0 ? qsTr("Use since the last full charge, %1 ago")
                                                                        .arg(app.duration(root.b.elapsed)) : "")
+                              : root.b.remainingRecent > 0 ? qsTr("since %1% full charge, about %2 left").arg(root.b.startPct)
+                                                             .arg(app.duration(root.b.remainingRecent))
                               : root.b.remaining > 0 ? qsTr("since %1% full charge, about %2 left").arg(root.b.startPct)
                                                        .arg(app.duration(root.b.remaining))
                               : qsTr("since %1% full charge").arg(root.b.startPct)
@@ -93,9 +122,10 @@ TabItem {
                 Repeater {
                     model: [
                         { label: qsTr("Screen on"), value: root.b ? app.duration(root.b.screenOn) : "" },
-                        { label: qsTr("Used"), value: root.b ? root.b.usedMah + " mAh" : "" },
-                        { label: root.b && root.b.charging ? qsTr("Charging at") : qsTr("Drain now"),
-                          value: root.b ? root.b.currentMa + " mA" : "" }
+                        { label: qsTr("Used"), value: root.b ? qsTr("%1 mAh").arg(root.b.usedMah) : "" },
+                        root.prev ? { label: qsTr("Time"), value: root.b ? app.duration(root.b.elapsed) : "" }
+                        : { label: root.b && (root.b.status === "Charging" || root.b.status === "Full") ? qsTr("Charging at") : qsTr("Drain now"),
+                            value: root.b ? qsTr("%1 mA").arg(root.b.currentMa) : "" }
                     ]
                     Column {
                         width: parent.width / 3
@@ -115,8 +145,67 @@ TabItem {
                 }
             }
 
+            // while plugged in: what the phone tells about the charger
+            Column {
+                width: parent.width
+                visible: !root.prev && !!root.live && root.live.charging
+                readonly property var c: root.live ? root.live.charger : null
+                SectionHeader { text: qsTr("Charging") }
+                DetailItem {
+                    label: qsTr("Charger")
+                    value: parent.c ? app.chargerName(parent.c) : ""
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Power")
+                    value: parent.c && parent.c.watts > 0 ? qsTr("%1 W").arg(parent.c.watts.toFixed(1)) : ""
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Full in")
+                    value: parent.c && parent.c.timeToFull > 0 ? app.duration(parent.c.timeToFull) : ""
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Charge limit")
+                    value: !parent.c || parent.c.limitPct <= 0 ? ""
+                           : parent.c.resumePct > 0 ? qsTr("Stops at %1%, charges again below %2%").arg(parent.c.limitPct).arg(parent.c.resumePct)
+                           : qsTr("Stops at %1%").arg(parent.c.limitPct)
+                    visible: value.length > 0
+                }
+            }
+
+            // how fast the battery goes down
+            Column {
+                width: parent.width
+                visible: !!root.b && (root.b.onRate > 0 || root.b.offRate > 0 || root.b.recentMa > 0 || root.b.sleptPct > 0)
+                SectionHeader { text: qsTr("Drain") }
+                DetailItem {
+                    label: qsTr("Screen on")
+                    value: root.b ? root.rateText(root.b.onRate) : ""
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Screen off")
+                    value: root.b ? root.rateText(root.b.offRate) : ""
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Last hour")
+                    value: !root.b || root.prev || root.b.recentMa <= 0 ? ""
+                           : root.b.remainingRecent > 0 ? qsTr("%1 mA, about %2 left at this rate").arg(root.b.recentMa).arg(app.duration(root.b.remainingRecent))
+                           : qsTr("%1 mA").arg(root.b.recentMa)
+                    visible: value.length > 0
+                }
+                DetailItem {
+                    label: qsTr("Asleep with the screen off")
+                    value: root.b && root.b.sleptPct > 0 ? Math.round(root.b.sleptPct) + "%" : ""
+                    visible: value.length > 0
+                }
+            }
+
             SectionHeader {
-                text: qsTr("Use since the last full charge (estimate)")
+                text: root.prev ? qsTr("Use in that period (estimate)") : qsTr("Use since the last full charge (estimate)")
                 visible: list.count > 0
             }
         }
@@ -128,12 +217,12 @@ TabItem {
             icon: model.icon
             fraction: model.pct / list.maxPct
             valueText: (model.pct < 1 ? "<1" : Math.round(model.pct)) + "%"
-            subtitle: (model.asleep ? qsTr("Asleep") + "  |  " : "")
+            subtitle: (model.keepsWaking ? qsTr("Keeps waking") + "  |  " : model.asleep ? qsTr("Asleep") + "  |  " : "")
                       + (model.kind === "standby" ? qsTr("%1 screen off").arg(app.duration(model.bg)) + "  |  "
                        : model.fg > 0 ? qsTr("%1 active").arg(app.duration(model.fg)) + "  |  " : "")
                       + qsTr("%1 mAh").arg(Math.round(model.mah))
-            onClicked: app.openConsumer(model.id)
-            menu: model.stoppable && model.running ? stopMenu : null
+            onClicked: if (!root.prev) app.openConsumer(model.id)
+            menu: !root.prev && model.stoppable && model.running ? stopMenu : null
             Component {
                 id: stopMenu
                 ContextMenu {
@@ -164,6 +253,11 @@ TabItem {
             enabled: app.helperUp && !root.b && app.batteryError.length > 0
             text: app.batteryError
             hintText: qsTr("Pull down to retry")
+        }
+        ViewPlaceholder {
+            enabled: app.helperUp && root.noPrev
+            text: qsTr("No earlier period yet")
+            hintText: qsTr("A period ends with the next full charge")
         }
         ViewPlaceholder {
             enabled: app.helperUp && root.noSession
