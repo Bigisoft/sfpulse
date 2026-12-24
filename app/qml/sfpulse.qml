@@ -153,7 +153,7 @@ ApplicationWindow {
                     delete stoppedAt[k]
             }
             for (i = 0; i < r.apps.length; i++) {
-                var a = r.apps[i], t = stoppedAt[a.id] || (a.id.indexOf("a:") === 0 && !a.locked ? stoppedAt["a:*"] : 0)
+                var a = r.apps[i], t = stoppedAt[a.id] || (stopAllTakes(a) ? stoppedAt["a:*"] : 0)
                 if (!t || (t > 0 && now - t > 8000))
                     shown.push(a)
             }
@@ -271,13 +271,18 @@ ApplicationWindow {
         }
     }
 
+    // whether "Stop all Android apps" stops this row's app; the helper's
+    // keptOnStopAll (apps.go) lists the ones it leaves running
+    function stopAllTakes(a) {
+        return a.id.indexOf("a:") === 0 && !a.locked && a.id !== "a:com.android.vending"
+    }
     function stopApp(id) {
         // take the row away now instead of waiting for the app to finish closing;
         // Android stops run one after another in the helper and can take a while
         stoppedAt[id] = -1
         for (var i = appsModel.count - 1; i >= 0; i--) {
             var a = appsModel.get(i)
-            if (a.id === id || (id === "a:*" && a.id.indexOf("a:") === 0 && !a.locked))
+            if (a.id === id || (id === "a:*" && stopAllTakes(a)))
                 appsModel.remove(i)
         }
         call("StopApp", [{ "type": "s", "value": id }], function (r) {

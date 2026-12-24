@@ -181,20 +181,37 @@ func (h *helper) detailReply(id string) detailJSON {
 
 // ---------- StopApp ----------
 
+// keptOnStopAll: stoppable on their own, but left running by stop all.
+// app/qml/sfpulse.qml keeps their rows shown after stop all.
+var keptOnStopAll = map[string]bool{
+	"com.android.vending": true, // microG's companion: purchase and licence checks
+}
+
+// stopAllPackages gives the Android packages stop all puts to sleep, each once,
+// from the processes' groups.
+func stopAllPackages(groups []string, stoppable func(string) bool) []string {
+	var pkgs []string
+	seen := map[string]bool{}
+	for _, g := range groups {
+		if !strings.HasPrefix(g, "a:") || seen[g] || keptOnStopAll[g[2:]] || !stoppable(g) {
+			continue
+		}
+		seen[g] = true
+		pkgs = append(pkgs, g[2:])
+	}
+	return pkgs
+}
+
 // stopApp is called with h.mu held; it releases the lock around slow commands.
 func (h *helper) stopApp(id string) error {
 	samples := h.procs.scan()
 	switch {
 	case id == "a:*":
-		var pkgs []string
-		seen := map[string]bool{}
-		for _, p := range samples {
-			g := p.e.group
-			if strings.HasPrefix(g, "a:") && !seen[g] && h.stoppable(g) {
-				seen[g] = true
-				pkgs = append(pkgs, g[2:])
-			}
+		groups := make([]string, len(samples))
+		for i, p := range samples {
+			groups[i] = p.e.group
 		}
+		pkgs := stopAllPackages(groups, h.stoppable)
 		h.mu.Unlock()
 		defer h.mu.Lock()
 		// one attach for all of them; each stays asleep until opened (sleep.go)
