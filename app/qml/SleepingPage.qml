@@ -55,7 +55,9 @@ Page {
             menu: ContextMenu {
                 MenuItem {
                     text: qsTr("Wake")
-                    onClicked: app.wakeApp(modelData.id, function () { page.load() })
+                    // a function of the page, not a closure made in the menu,
+                    // which is gone by the time the reply comes (see ConfirmBar.qml)
+                    onClicked: app.wakeApp(modelData.id, page.load)
                 }
             }
             Image {
