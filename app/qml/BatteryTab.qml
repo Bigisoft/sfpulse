@@ -147,7 +147,6 @@ TabItem {
             }
         }
 
-        // rank changes glide instead of jumping
         // No move or displaced transitions: see AppsTab.qml.
 
         BusyIndicator {

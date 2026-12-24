@@ -37,7 +37,8 @@ ApplicationWindow {
 
     property ListModel consumersModel: ListModel {}
     property ListModel appsModel: ListModel {}
-    // apps just stopped: kept out of the list while they shut down (id or "a:*" -> time)
+    // apps just stopped: kept out of the list while they shut down (id or "a:*" ->
+    // -1 while the stop runs, then the time it ended; hidden 8 s after that)
     property var stoppedAt: ({})
     property ListModel netModel: ListModel {}
     property ListModel servicesModel: ListModel {}
@@ -148,12 +149,12 @@ ApplicationWindow {
                          maxMem: maxMem, maxCpu: maxCpu }
             var now = Date.now(), shown = []
             for (var k in stoppedAt) {
-                if (now - stoppedAt[k] > 8000)
+                if (stoppedAt[k] > 0 && now - stoppedAt[k] > 8000)
                     delete stoppedAt[k]
             }
             for (i = 0; i < r.apps.length; i++) {
                 var a = r.apps[i], t = stoppedAt[a.id] || (a.id.indexOf("a:") === 0 && !a.locked ? stoppedAt["a:*"] : 0)
-                if (!t || now - t > 8000)
+                if (!t || (t > 0 && now - t > 8000))
                     shown.push(a)
             }
             syncModel(appsModel, shown, "id")
@@ -271,15 +272,18 @@ ApplicationWindow {
     }
 
     function stopApp(id) {
-        // take the row away now instead of waiting for the app to finish closing
-        stoppedAt[id] = Date.now()
+        // take the row away now instead of waiting for the app to finish closing;
+        // Android stops run one after another in the helper and can take a while
+        stoppedAt[id] = -1
         for (var i = appsModel.count - 1; i >= 0; i--) {
             var a = appsModel.get(i)
             if (a.id === id || (id === "a:*" && a.id.indexOf("a:") === 0 && !a.locked))
                 appsModel.remove(i)
         }
         call("StopApp", [{ "type": "s", "value": id }], function (r) {
-            if (!r.ok) {
+            if (r.ok) {
+                stoppedAt[id] = Date.now()
+            } else {
                 delete stoppedAt[id]   // not stopped: its row comes back
                 Notices.show(plain(r.error), Notice.Short)
             }
