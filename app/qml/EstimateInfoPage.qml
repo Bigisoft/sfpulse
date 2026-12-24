@@ -20,7 +20,8 @@ Page {
                     qsTr("Standby is the drain of the idle phone with the screen off, learned from quiet minutes. Screen is the extra drain while the screen is on. "
                          + "What is left is shared between the apps and the system by their processor time."),
                     qsTr("Radio and GPS use that does not show up as processor time is counted for the app only indirectly, so treat the figures as a guide."),
-                    qsTr("The statistics start again each time you unplug the charger. While charging, the last discharge is shown.")
+                    qsTr("As on Android, the statistics run from one full charge to the next: they start again when you unplug at 90% or more, or after charging from below 20% to 80% or more. "
+                         + "A shorter top-up keeps them, is shaded in the chart and does not count as time on battery.")
                 ]
                 Label {
                     x: Theme.horizontalPageMargin

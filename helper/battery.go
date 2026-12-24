@@ -53,6 +53,17 @@ type session struct {
 	WinStart     int64                   `json:"winStart"`
 	WinScreen    float64                 `json:"winScreen"`
 	Cons         map[string]*consumerRec `json:"cons"`
+
+	// A period runs from one full charge to the next (fullCharge). A top-up
+	// in between is marked here and in the curve (third value 2).
+	Charging       bool    `json:"charging"`
+	ChargeStart    int64   `json:"chargeStart"`
+	ChargeStartPct int     `json:"chargeStartPct"`
+	ChargeFull     bool    `json:"chargeFull"` // the charger said Full during this charge
+	ChargeSecs     float64 `json:"chargeSecs"` // time on the charger in earlier top-ups
+	GaugeUsed      float64 `json:"gaugeUsed"`  // mAh the gauge counted down before the current stretch
+	SegCounter     int64   `json:"segCounter"` // uAh at the start of the current discharge stretch
+	LastCounter    int64   `json:"lastCounter"`
 }
 
 type batteryState struct {
@@ -191,8 +202,145 @@ func pushRing(s []float64, v float64) []float64 {
 
 func newSession(now int64, b batReading) *session {
 	return &session{Since: now, StartPct: b.pct, StartCounter: b.counter, CurveStep: curveStep0,
-		WinStart: now, Cons: map[string]*consumerRec{},
+		WinStart: now, Cons: map[string]*consumerRec{}, SegCounter: b.counter, LastCounter: b.counter,
 		Curve: [][3]float64{{0, float64(b.pct), 0}}}
+}
+
+// fullCharge is Android's rule for when battery statistics start again:
+// unplugged at 90 % or more, charged from below 20 % to 80 % or more, or the
+// charger said Full. Anything less is a top-up.
+func fullCharge(fromPct, toPct int, sawFull bool) bool {
+	return sawFull || toPct >= 90 || (fromPct < 20 && toPct >= 80)
+}
+
+// onBattery is the time of the period spent off the charger.
+func (s *session) onBattery(now int64) int64 {
+	end := now
+	if s.Ended {
+		end = s.EndTime
+	}
+	t := float64(end-s.Since) - s.ChargeSecs
+	if s.Charging && !s.Ended && now > s.ChargeStart {
+		t -= float64(now - s.ChargeStart)
+	}
+	if t < 0 {
+		return 0
+	}
+	return int64(t)
+}
+
+// addGauge adds the gauge drain of the stretch that ends at counter.
+func (s *session) addGauge(counter int64) {
+	if s.SegCounter > 0 && counter > 0 && s.SegCounter > counter {
+		s.GaugeUsed += float64(s.SegCounter-counter) / 1000
+	}
+	s.SegCounter = 0
+}
+
+// addPoint adds a chart point. flag says what the stretch from this point
+// on is: 0 on battery, 2 charging; a battery stretch before it that had the
+// screen on for long enough becomes 1.
+func (s *session) addPoint(now int64, pct int, flag float64) {
+	if n := len(s.Curve); n > 0 && s.Curve[n-1][2] != 2 && s.WinScreen > 0.3*float64(now-s.WinStart) {
+		s.Curve[n-1][2] = 1
+	}
+	s.Curve = append(s.Curve, [3]float64{float64(now - s.Since), float64(pct), flag})
+	s.WinStart, s.WinScreen = now, 0
+	if len(s.Curve) > maxCurve {
+		thin := make([][3]float64, 0, len(s.Curve)/2+1)
+		for i := 0; i < len(s.Curve); i += 2 {
+			p := s.Curve[i]
+			if i+1 < len(s.Curve) && s.Curve[i+1][2] > p[2] {
+				p[2] = s.Curve[i+1][2] // charging wins over screen on, screen on over off
+			}
+			thin = append(thin, p)
+		}
+		if last := s.Curve[len(s.Curve)-1]; thin[len(thin)-1][0] != last[0] {
+			thin = append(thin, last)
+		}
+		s.Curve = thin
+		s.CurveStep *= 2
+	}
+}
+
+// restart ends the period where its last charge began and starts a new one.
+func (r *recorder) restart(now int64, b batReading, endTime int64, endPct int) {
+	if s := r.st.Cur; s != nil {
+		s.Ended, s.Charging, s.EndTime, s.EndPct = true, false, endTime, endPct
+		if s.EstMah > 0 || len(s.Curve) > 1 {
+			r.st.Prev = s
+		}
+	}
+	r.st.Cur = newSession(now, b)
+	r.save()
+}
+
+// chargeStep follows the charger for one minute sample. It returns the
+// period to count this minute in, or nil when the minute is not counted
+// (charging, a period just started or a charge just ended).
+func (r *recorder) chargeStep(now int64, b batReading, lastPct int) *session {
+	s := r.st.Cur
+	if s != nil && s.Ended && !s.Charging {
+		// a file from before: the period ended at the plug-in
+		s.Ended, s.Charging, s.ChargeStart, s.ChargeStartPct = false, true, s.EndTime, s.EndPct
+		if s.SegCounter == 0 && s.LastCounter == 0 {
+			s.SegCounter, s.LastCounter = s.StartCounter, s.StartCounter
+		}
+	}
+	if !discharging(b.status) {
+		if s == nil {
+			return nil
+		}
+		if !s.Charging {
+			from := b.pct
+			if lastPct > 0 && lastPct < from {
+				from = lastPct
+			}
+			s.Charging, s.ChargeStart, s.ChargeStartPct, s.ChargeFull = true, now, from, false
+			s.addGauge(s.LastCounter)
+			s.addPoint(now, b.pct, 2)
+			r.save()
+		} else if now-s.WinStart >= s.CurveStep {
+			s.addPoint(now, b.pct, 2)
+		}
+		if b.status == "Full" {
+			s.ChargeFull = true
+		}
+		return nil
+	}
+	if s == nil {
+		r.st.Cur = newSession(now, b)
+		r.save()
+		return nil
+	}
+	if s.Charging {
+		if fullCharge(s.ChargeStartPct, b.pct, s.ChargeFull) {
+			r.restart(now, b, s.ChargeStart, s.ChargeStartPct)
+			return nil
+		}
+		s.ChargeSecs += float64(now - s.ChargeStart)
+		s.Charging = false
+		s.SegCounter, s.LastCounter = b.counter, b.counter
+		s.addPoint(now, b.pct, 0)
+		r.save()
+		return nil
+	}
+	if lastPct > 0 && b.pct > lastPct+1 {
+		// charged while the helper did not run
+		if fullCharge(lastPct, b.pct, false) {
+			r.restart(now, b, now, lastPct)
+			return nil
+		}
+		s.addGauge(s.LastCounter)
+		s.SegCounter, s.LastCounter = b.counter, b.counter
+		s.addPoint(now, b.pct, 0)
+		r.save()
+		return nil
+	}
+	if b.counter > 0 {
+		s.LastCounter = b.counter
+	}
+	return s
 }
 
 func (s *session) cons(id string, m appMeta) *consumerRec {
@@ -249,23 +397,8 @@ func (h *helper) minute(b batReading) {
 	r.st.LastTime, r.st.LastPct = now, b.pct
 	r.dirty = true
 
-	if !discharging(b.status) {
-		if s := r.st.Cur; s != nil && !s.Ended {
-			s.Ended, s.EndTime, s.EndPct = true, now, b.pct
-			r.save()
-		}
-		return
-	}
-	s := r.st.Cur
-	if s == nil || s.Ended || (lastPct > 0 && b.pct > lastPct+1) {
-		if s != nil && (s.EstMah > 0 || len(s.Curve) > 1) {
-			if !s.Ended {
-				s.Ended, s.EndTime, s.EndPct = true, now, lastPct
-			}
-			r.st.Prev = s
-		}
-		r.st.Cur = newSession(now, b)
-		r.save()
+	s := r.chargeStep(now, b, lastPct)
+	if s == nil {
 		return
 	}
 	if !hadPrev || wallDt <= 0 || wallDt > 3600 {
@@ -337,26 +470,7 @@ func (h *helper) minute(b batReading) {
 	// chart: one point per step, marking whether the screen was on
 	s.WinScreen += screenSecs
 	if now-s.WinStart >= s.CurveStep {
-		if n := len(s.Curve); n > 0 && s.WinScreen > 0.3*float64(now-s.WinStart) {
-			s.Curve[n-1][2] = 1
-		}
-		s.Curve = append(s.Curve, [3]float64{float64(now - s.Since), float64(b.pct), 0})
-		s.WinStart, s.WinScreen = now, 0
-		if len(s.Curve) > maxCurve {
-			thin := make([][3]float64, 0, len(s.Curve)/2+1)
-			for i := 0; i < len(s.Curve); i += 2 {
-				p := s.Curve[i]
-				if i+1 < len(s.Curve) && s.Curve[i+1][2] == 1 {
-					p[2] = 1
-				}
-				thin = append(thin, p)
-			}
-			if last := s.Curve[len(s.Curve)-1]; thin[len(thin)-1][0] != last[0] {
-				thin = append(thin, last)
-			}
-			s.Curve = thin
-			s.CurveStep *= 2
-		}
+		s.addPoint(now, b.pct, 0)
 	}
 	if time.Since(r.lastSave) >= 5*time.Minute {
 		r.save()
@@ -385,7 +499,9 @@ type batteryJSON struct {
 	Charging    bool           `json:"charging"`
 	Full        bool           `json:"full"`
 	Since       int64          `json:"since"`
-	Elapsed     int64          `json:"elapsed"`
+	Elapsed     int64          `json:"elapsed"`   // since the period began (the last full charge)
+	OnBattery   int64          `json:"onBattery"` // of that, off the charger
+	TopUps      bool           `json:"topUps"`    // the period has a charge in it
 	StartPct    int            `json:"startPct"`
 	Pct         int            `json:"pct"`
 	UsedMah     int64          `json:"usedMah"`
@@ -401,10 +517,13 @@ type batteryJSON struct {
 // once that has moved enough to be trusted (it steps in 1 % units).
 func (r *recorder) scale(s *session, b batReading) (used, factor float64) {
 	used, factor = s.EstMah, 1
-	if s.Ended || b.counter <= 0 || s.StartCounter <= 0 {
+	if s.Ended {
 		return
 	}
-	gauge := float64(s.StartCounter-b.counter) / 1000
+	gauge := s.GaugeUsed
+	if !s.Charging && b.counter > 0 && s.SegCounter > 0 {
+		gauge += float64(s.SegCounter-b.counter) / 1000
+	}
 	if gauge >= 2*float64(b.fullUAh)/1000/100 && s.EstMah > 1 {
 		factor = clamp(gauge/s.EstMah, 0.5, 2)
 		used = s.EstMah * factor
@@ -443,16 +562,18 @@ func (h *helper) batteryReply(status string, currentA int64, pct int) batteryJSO
 	}
 	rep.Since = s.Since
 	rep.Elapsed = end - s.Since
+	rep.OnBattery = s.onBattery(now)
+	rep.TopUps = s.Charging || s.ChargeSecs > 0
 	rep.StartPct = s.StartPct
 	used, factor := r.scale(s, b)
 	rep.UsedMah = int64(math.Round(used))
 	screenOn := s.ScreenOn
-	if !s.Ended && r.screen.on {
+	if !s.Ended && !s.Charging && r.screen.on {
 		screenOn += float64(now - r.screen.since)
 	}
 	rep.ScreenOn = int64(screenOn)
-	if !s.Ended && rep.Elapsed >= 1800 && used >= 1 && b.counter > 0 {
-		avg := used / (float64(rep.Elapsed) / 3600)
+	if !s.Ended && !s.Charging && rep.OnBattery >= 1800 && used >= 1 && b.counter > 0 {
+		avg := used / (float64(rep.OnBattery) / 3600)
 		rep.Remaining = int64(float64(b.counter) / 1000 / avg * 3600)
 		if rep.Remaining > 14*86400 {
 			rep.Remaining = 14 * 86400 // a few quiet minutes say little about the days ahead
@@ -461,7 +582,9 @@ func (h *helper) batteryReply(status string, currentA int64, pct int) batteryJSO
 	rep.Curve = append(rep.Curve, s.Curve...)
 	if !s.Ended {
 		scr := 0.0
-		if r.screen.on {
+		if s.Charging {
+			scr = 2
+		} else if r.screen.on {
 			scr = 1
 		}
 		if n := len(rep.Curve); n > 0 && now-s.Since > int64(rep.Curve[n-1][0]) {

@@ -58,7 +58,7 @@ TabItem {
                         width: parent.width
                         truncationMode: TruncationMode.Fade
                         text: !root.b ? "" : root.b.charging ? (root.b.full ? qsTr("Fully charged") : qsTr("Charging"))
-                              : qsTr("%1 on battery").arg(app.duration(root.b.elapsed))
+                              : qsTr("%1 on battery").arg(app.duration(root.b.onBattery))
                     }
                     Label {
                         width: parent.width
@@ -66,10 +66,11 @@ TabItem {
                         font.pixelSize: Theme.fontSizeExtraSmall
                         color: Theme.secondaryColor
                         text: !root.b ? ""
-                              : root.b.charging ? (root.b.elapsed > 0 ? qsTr("Showing the last discharge") : "")
-                              : root.b.remaining > 0 ? qsTr("from %1%, about %2 left").arg(root.b.startPct)
+                              : root.b.charging ? (root.b.elapsed > 0 ? qsTr("Use since the last full charge, %1 ago")
+                                                                       .arg(app.duration(root.b.elapsed)) : "")
+                              : root.b.remaining > 0 ? qsTr("since %1% full charge, about %2 left").arg(root.b.startPct)
                                                        .arg(app.duration(root.b.remaining))
-                              : qsTr("from %1%").arg(root.b.startPct)
+                              : qsTr("since %1% full charge").arg(root.b.startPct)
                     }
                 }
             }
@@ -115,7 +116,7 @@ TabItem {
             }
 
             SectionHeader {
-                text: qsTr("Use since unplugged (estimate)")
+                text: qsTr("Use since the last full charge (estimate)")
                 visible: list.count > 0
             }
         }

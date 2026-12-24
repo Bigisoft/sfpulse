@@ -1,14 +1,22 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
-// Battery level since unplug. QtQuick.Shapes does not exist on Qt 5.6, so this is a Canvas.
-// points: [[secondsSinceUnplug, percent, screenOn(0/1)], ...] sorted by time.
+// Battery level since the last full charge. QtQuick.Shapes does not exist on Qt 5.6, so this
+// is a Canvas. points: [[secondsSinceStart, percent, what], ...] sorted by time; what tells the
+// stretch up to the next point: 0 on battery, 1 on battery with the screen on, 2 charging.
 Item {
     id: chart
 
     property var points: []
     property real duration: 1            // seconds covered by the x axis
     property color lineColor: Theme.highlightColor
+    property color chargeColor: "#4caf50"   // charging stretches
+    readonly property bool hasCharge: {
+        for (var i = 0; points && i < points.length; i++)
+            if (points[i][2] === 2)
+                return true
+        return false
+    }
     property real reveal: 0              // 0..1, animated left-to-right wipe
     readonly property real stripHeight: Theme.paddingSmall
     readonly property real plotHeight: height - axis.height - stripHeight - 2 * Theme.paddingSmall
@@ -75,6 +83,13 @@ Item {
             ctx.rect(0, 0, w * chart.reveal, height)
             ctx.clip()
 
+            // charging stretches: a band behind the curve
+            ctx.fillStyle = chart.css(chart.chargeColor, 0.18)
+            for (i = 0; i < p.length - 1; i++) {
+                if (p[i][2] === 2)
+                    ctx.fillRect(px(i), 0, px(i + 1) - px(i) + 1, h)
+            }
+
             // filled area
             var g = ctx.createLinearGradient(0, 0, 0, h)
             g.addColorStop(0, chart.css(chart.lineColor, 0.45))
@@ -102,7 +117,12 @@ Item {
             // screen-on strip under the plot
             ctx.fillStyle = chart.css(chart.lineColor, 0.8)
             for (i = 0; i < p.length - 1; i++) {
-                if (p[i][2])
+                if (p[i][2] === 1)
+                    ctx.fillRect(px(i), h + Theme.paddingSmall, px(i + 1) - px(i) + 1, chart.stripHeight)
+            }
+            ctx.fillStyle = chart.css(chart.chargeColor, 0.8)
+            for (i = 0; i < p.length - 1; i++) {
+                if (p[i][2] === 2)
                     ctx.fillRect(px(i), h + Theme.paddingSmall, px(i + 1) - px(i) + 1, chart.stripHeight)
             }
 
@@ -138,13 +158,21 @@ Item {
         height: axisLeft.height
         Label {
             id: axisLeft
-            text: qsTr("Unplugged")
+            text: qsTr("Full charge")
             font.pixelSize: Theme.fontSizeTiny; color: Theme.secondaryColor
         }
-        Label {
+        Row {
             anchors.horizontalCenter: parent.horizontalCenter
-            text: qsTr("Screen on")
-            font.pixelSize: Theme.fontSizeTiny; color: Theme.secondaryHighlightColor
+            spacing: Theme.paddingMedium
+            Label {
+                text: qsTr("Screen on")
+                font.pixelSize: Theme.fontSizeTiny; color: Theme.secondaryHighlightColor
+            }
+            Label {
+                visible: chart.hasCharge
+                text: qsTr("Charging")
+                font.pixelSize: Theme.fontSizeTiny; color: chart.chargeColor
+            }
         }
         Label {
             anchors.right: parent.right

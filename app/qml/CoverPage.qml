@@ -32,7 +32,7 @@ CoverBackground {
             font.pixelSize: Theme.fontSizeExtraSmall
             color: Theme.secondaryColor
             text: !cover.b ? "" : cover.b.charging ? qsTr("Charging %1 mA").arg(cover.b.currentMa)
-                  : cover.b.currentMa + " mA  |  " + app.duration(cover.b.elapsed)
+                  : cover.b.currentMa + " mA  |  " + app.duration(cover.b.onBattery)
         }
         Item { width: 1; height: Theme.paddingMedium }
         Repeater {
