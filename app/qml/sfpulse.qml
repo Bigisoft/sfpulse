@@ -57,8 +57,8 @@ ApplicationWindow {
         iface: "org.sfpulse"
     }
 
-    // Update a ListModel in place (keyed), so scroll position, open menus and running
-    // remorse timers survive the periodic refresh and rank changes animate.
+    // Update a ListModel in place (keyed), so scroll position and open menus survive
+    // the periodic refresh.
     function syncModel(model, rows, key) {
         var i, j, found
         for (i = 0; i < rows.length; i++) {
@@ -135,8 +135,9 @@ ApplicationWindow {
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
     }
     function refreshApps() {
-        call("Apps", [{ "type": "s", "value": appsSort }], function (r) {
-            if (!r.ok)
+        var sort = appsSort
+        call("Apps", [{ "type": "s", "value": sort }], function (r) {
+            if (!r.ok || sort !== appsSort)   // a late reply for the other order
                 return
             var maxMem = 1, maxCpu = 1, i
             for (i = 0; i < r.apps.length; i++) {
@@ -146,12 +147,17 @@ ApplicationWindow {
             appsInfo = { cpuPct: r.cpuPct, memUsedKb: r.memUsedKb, memTotalKb: r.memTotalKb,
                          maxMem: maxMem, maxCpu: maxCpu }
             var now = Date.now(), shown = []
+            for (var k in stoppedAt) {
+                if (now - stoppedAt[k] > 8000)
+                    delete stoppedAt[k]
+            }
             for (i = 0; i < r.apps.length; i++) {
                 var a = r.apps[i], t = stoppedAt[a.id] || (a.id.indexOf("a:") === 0 && !a.locked ? stoppedAt["a:*"] : 0)
                 if (!t || now - t > 8000)
                     shown.push(a)
             }
-            syncModel(appsModel, shown, "id")        })
+            syncModel(appsModel, shown, "id")
+        })
     }
     function applyNet() {
         var r = lastNet
@@ -273,10 +279,15 @@ ApplicationWindow {
                 appsModel.remove(i)
         }
         call("StopApp", [{ "type": "s", "value": id }], function (r) {
-            if (!r.ok)
+            if (!r.ok) {
+                delete stoppedAt[id]   // not stopped: its row comes back
                 Notices.show(plain(r.error), Notice.Short)
+            }
             refresh()
-        }, function () { Notices.show(qsTr("Pulse service is not running"), Notice.Short) })
+        }, function () {
+            delete stoppedAt[id]
+            Notices.show(qsTr("Pulse service is not running"), Notice.Short)
+        })
     }
     function serviceAction(id, action) {
         call("ServiceAction", [{ "type": "s", "value": id }, { "type": "s", "value": action }], function (r) {

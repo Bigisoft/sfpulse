@@ -148,8 +148,7 @@ TabItem {
         }
 
         // rank changes glide instead of jumping
-        move: Transition { NumberAnimation { properties: "y"; duration: 250; easing.type: Easing.InOutQuad } }
-        displaced: Transition { NumberAnimation { properties: "y"; duration: 250; easing.type: Easing.InOutQuad } }
+        // No move or displaced transitions: see AppsTab.qml.
 
         BusyIndicator {
             anchors.centerIn: parent

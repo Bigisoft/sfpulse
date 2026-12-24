@@ -99,8 +99,10 @@ TabItem {
             }
         }
 
-        move: Transition { NumberAnimation { properties: "y"; duration: 250; easing.type: Easing.InOutQuad } }
-        displaced: Transition { NumberAnimation { properties: "y"; duration: 250; easing.type: Easing.InOutQuad } }
+        // No move or displaced transitions: Qt 5.6 keeps a moving row's first
+        // target when the list changes again before the move ends (a second app
+        // stopped while a row's menu closes, the next refresh), and the rows
+        // then stay at wrong places with an empty line between them.
 
         BusyIndicator {
             anchors.centerIn: parent

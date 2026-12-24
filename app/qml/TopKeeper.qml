@@ -25,9 +25,9 @@ Item {
             view.contentY = top
     }
 
-    // settle now, and once more after ListView has finished laying out
+    // after ListView has finished laying out: moving the view from inside its
+    // layout (these signals come from there) disturbs the rows it is placing
     function recheck() {
-        settle()
         later.restart()
     }
 
