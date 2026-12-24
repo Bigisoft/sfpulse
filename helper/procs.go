@@ -240,7 +240,16 @@ type cpuTracker struct {
 	lastBusy  uint64
 	lastTotal uint64
 	ncpu      int
+
+	// the figures of the last scan that measured, given again by a scan
+	// within minCPUInterval of it; nil after markCPU
+	lastPct      map[int]float64
+	lastTotalPct float64
 }
+
+// minCPUInterval: two scans closer than this measure noise, not CPU use (a
+// refresh right after a stop or a sort change follows the timer's scan).
+const minCPUInterval = time.Second
 
 func newCPUTracker() *cpuTracker {
 	return &cpuTracker{last: map[int]cpuMark{}, ncpu: numCPU()}
@@ -265,20 +274,8 @@ func (h *helper) snapshot() liveSnapshot {
 	}
 	s := h.procs.scan()
 	busy, total := cpuTotals()
-	dt := time.Since(tr.lastTime).Seconds()
-	snap := liveSnapshot{samples: s, cpuPct: make(map[int]float64, len(s))}
-	if dt > 0 {
-		for _, p := range s {
-			if m, ok := tr.last[p.pid]; ok && m.start == p.e.start && p.ticks >= m.ticks {
-				snap.cpuPct[p.pid] = float64(p.ticks-m.ticks) / clkTck / dt / float64(tr.ncpu) * 100
-			}
-		}
-	}
-	if total > tr.lastTotal {
-		snap.total = float64(busy-tr.lastBusy) / float64(total-tr.lastTotal) * 100
-	}
-	h.markCPU(s)
-	tr.lastBusy, tr.lastTotal = busy, total
+	snap := liveSnapshot{samples: s}
+	snap.cpuPct, snap.total = tr.rates(s, busy, total, time.Now())
 	alive := make(map[int]bool, len(s))
 	for _, p := range s {
 		alive[p.pid] = true
@@ -287,8 +284,44 @@ func (h *helper) snapshot() liveSnapshot {
 	return snap
 }
 
+// rates gives each sampled process's CPU share, and the machine's, since the
+// previous scan, and makes this scan the base of the next. Within
+// minCPUInterval of the last scan that measured, it gives that scan's figures
+// again (not for a pid reused since) and keeps the older base.
+func (tr *cpuTracker) rates(s []sample, busy, total uint64, now time.Time) (map[int]float64, float64) {
+	pct := make(map[int]float64, len(s))
+	if tr.lastPct != nil && now.Sub(tr.lastTime) < minCPUInterval {
+		for _, p := range s {
+			if v, ok := tr.lastPct[p.pid]; ok && tr.last[p.pid].start == p.e.start {
+				pct[p.pid] = v
+			}
+		}
+		return pct, tr.lastTotalPct
+	}
+	if dt := now.Sub(tr.lastTime).Seconds(); !tr.lastTime.IsZero() && dt > 0 {
+		for _, p := range s {
+			if m, ok := tr.last[p.pid]; ok && m.start == p.e.start && p.ticks >= m.ticks {
+				pct[p.pid] = float64(p.ticks-m.ticks) / clkTck / dt / float64(tr.ncpu) * 100
+			}
+		}
+	}
+	var totalPct float64
+	if total > tr.lastTotal {
+		totalPct = float64(busy-tr.lastBusy) / float64(total-tr.lastTotal) * 100
+	}
+	last := make(map[int]cpuMark, len(s))
+	for _, p := range s {
+		last[p.pid] = cpuMark{start: p.e.start, ticks: p.ticks}
+	}
+	tr.last, tr.lastTime = last, now
+	tr.lastBusy, tr.lastTotal = busy, total
+	tr.lastPct, tr.lastTotalPct = pct, totalPct
+	return pct, totalPct
+}
+
 func (h *helper) markCPU(s []sample) {
 	tr := h.cpu
+	tr.lastPct = nil
 	m := make(map[int]cpuMark, len(s))
 	for _, p := range s {
 		m[p.pid] = cpuMark{start: p.e.start, ticks: p.ticks}
