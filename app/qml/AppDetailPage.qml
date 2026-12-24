@@ -234,6 +234,11 @@ Page {
                          && (page.d.kind === "android" || page.d.kind === "sailfish")
                 text: page.d && page.d.asleep ? qsTr("Asleep until you open it, no notifications until then")
                                               : qsTr("Not running")
+                width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
+                wrapMode: Text.Wrap
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeExtraSmall
+                color: Theme.secondaryColor
             }
             // asleep, but Android keeps starting it (the helper backed off)
             Label {
@@ -262,11 +267,6 @@ Page {
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryColor
                 text: qsTr("Wake gives it its normal background rights back without opening it")
-                width: Math.min(implicitWidth, parent.width - 2 * Theme.horizontalPageMargin)
-                wrapMode: Text.Wrap
-                horizontalAlignment: Text.AlignHCenter
-                font.pixelSize: Theme.fontSizeExtraSmall
-                color: Theme.secondaryColor
             }
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter
