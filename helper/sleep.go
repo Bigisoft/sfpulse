@@ -34,6 +34,14 @@ import (
 //     before it starts the process, and apps cannot start activities from the
 //     background); one started by a push message or an alarm has none. An app
 //     seen running twice in a row without an activity is force-stopped again;
+//   - back off: some apps Android itself keeps binding (the selected autofill
+//     service, an accessibility service, a notification listener, the
+//     keyboard), and the background limits do not stop that. Such an app
+//     comes back within a minute every time. After sleepGiveUpCount stops
+//     within sleepGiveUpWindow Pulse stops force-stopping it, keeps its
+//     background limits, notes why (one look at Android's settings) and the
+//     app says so. It still wakes when the user opens it (checked every
+//     sleepGaveUpEvery rounds) and stopping it in Pulse again starts over;
 //   - wake: an app with an activity was opened by the user. Its saved app ops
 //     and bucket are restored and it is dropped from the list; from then on it
 //     behaves normally until it is stopped in Pulse again;
@@ -46,6 +54,10 @@ const (
 	sleepInterval  = 10 * time.Second
 	sleepTimeout   = 30 * time.Second
 	sleepBgStrikes = 2 // sightings in the background before stopping again
+
+	sleepGiveUpCount  = 3                // background restarts within the window before backing off
+	sleepGiveUpWindow = 15 * time.Minute // window for those restarts
+	sleepGaveUpEvery  = 6                // rounds between looks at an app Pulse backed off from
 )
 
 var (
@@ -64,6 +76,10 @@ type sleepEntry struct {
 	Ops       map[string]string `json:"ops"`       // app op -> mode before Pulse changed it
 	Bucket    int               `json:"bucket"`    // standby bucket before (0: unknown)
 	SetBucket bool              `json:"setBucket"` // Pulse moved it to restricted
+
+	Restarts []int64 `json:"restarts,omitempty"` // when it was stopped again lately (unix time)
+	GaveUp   bool    `json:"gaveUp,omitempty"`   // Android keeps starting it: no longer stopped again
+	Reason   string  `json:"reason,omitempty"`   // why, when known: autofill, accessibility, notifications, keyboard
 }
 
 type sleepStore struct {
@@ -82,6 +98,8 @@ type sleepMgr struct {
 	shell     func(timeout time.Duration, script string) (string, error) // sh inside Android
 	running   func() map[string]bool                                     // packages with processes
 	installed func() map[string]bool                                     // third-party packages
+	now       func() time.Time
+	round     int // check rounds, for the slower look at apps Pulse backed off from
 }
 
 // androidShell runs a script with Android's shell inside App Support.
@@ -90,7 +108,8 @@ func androidShell(timeout time.Duration, script string) (string, error) {
 }
 
 func newSleepMgr(path string, installed func() map[string]bool) *sleepMgr {
-	m := &sleepMgr{path: path, bgSeen: map[string]int{}, shell: androidShell, running: runningAndroid, installed: installed}
+	m := &sleepMgr{path: path, bgSeen: map[string]int{}, shell: androidShell, running: runningAndroid, installed: installed,
+		now: time.Now}
 	if err := readJSONFile(path, &m.store); err != nil || m.store.Asleep == nil {
 		m.store.Asleep = map[string]*sleepEntry{}
 	}
@@ -316,7 +335,10 @@ func (m *sleepMgr) put(pkgs []string) error {
 			log.Printf("asleep: %s stopped, but Android refused %d of its background app ops; it is kept asleep by stopping it again",
 				p, len(sleepOps)-r.opsSet)
 		}
-		if m.store.Asleep[p] == nil {
+		if e := m.store.Asleep[p]; e != nil {
+			// stopped in Pulse again: try keeping it asleep from the start
+			e.GaveUp, e.Reason, e.Restarts = false, "", nil
+		} else {
 			m.store.Asleep[p] = &sleepEntry{Since: time.Now().Format(time.RFC3339), Ops: r.ops, Bucket: r.bucket,
 				SetBucket: r.bucket != 0 && r.bucket != bucketRestricted && r.bucketNow == bucketRestricted}
 		}
@@ -342,26 +364,144 @@ func lastLine(s string) string {
 	return s
 }
 
-// wakeLocked restores a package the user opened; m.op is held.
-func (m *sleepMgr) wakeLocked(pkg string) {
+// restoreLocked gives a sleeping package its saved background settings back
+// and drops it from the list; m.op is held.
+func (m *sleepMgr) restoreLocked(pkg string) error {
 	m.mu.Lock()
 	e := m.store.Asleep[pkg]
 	m.mu.Unlock()
 	if e == nil {
-		return
+		return fmt.Errorf("not asleep")
 	}
-	out, _ := m.shell(sleepTimeout, wakeScript(pkg, e))
+	out, err := m.shell(sleepTimeout, wakeScript(pkg, e))
 	if !strings.Contains(out, "SFPULSE-WOKE "+pkg) {
-		log.Printf("asleep: %s was opened, restoring its background settings failed (tried again next time): %s",
-			pkg, strings.TrimSpace(out))
-		return
+		if err != nil && strings.TrimSpace(out) == "" {
+			return errNoAndroid
+		}
+		return fmt.Errorf("restoring the background settings failed: %s", strings.TrimSpace(lastLine(out)))
 	}
 	m.mu.Lock()
 	delete(m.store.Asleep, pkg)
 	delete(m.bgSeen, pkg)
 	m.saveLocked()
 	m.mu.Unlock()
+	return nil
+}
+
+// wakeLocked restores a package the user opened; m.op is held.
+func (m *sleepMgr) wakeLocked(pkg string) {
+	if err := m.restoreLocked(pkg); err != nil {
+		log.Printf("asleep: %s was opened, %v (tried again next time)", pkg, err)
+		return
+	}
 	log.Printf("asleep: %s opened by the user, awake again", pkg)
+}
+
+// wake is the Wake action: the package gets its background settings back
+// without being opened.
+func (m *sleepMgr) wake(pkg string) error {
+	if !pkgRe.MatchString(pkg) {
+		return fmt.Errorf("bad package name")
+	}
+	m.op.Lock()
+	defer m.op.Unlock()
+	if err := m.restoreLocked(pkg); err != nil {
+		return err
+	}
+	log.Printf("asleep: %s woken in Pulse", pkg)
+	return nil
+}
+
+type sleepInfo struct {
+	Pkg    string
+	Since  string
+	GaveUp bool
+	Reason string
+}
+
+// list gives the sleeping packages, sorted.
+func (m *sleepMgr) list() []sleepInfo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]sleepInfo, 0, len(m.store.Asleep))
+	for p, e := range m.store.Asleep {
+		out = append(out, sleepInfo{Pkg: p, Since: e.Since, GaveUp: e.GaveUp, Reason: e.Reason})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Pkg < out[j].Pkg })
+	return out
+}
+
+// entry returns a copy of a package's entry, nil when it is not asleep.
+func (m *sleepMgr) entry(pkg string) *sleepEntry {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.store.Asleep[pkg]
+	if e == nil {
+		return nil
+	}
+	c := *e
+	return &c
+}
+
+// reasonScript reads the settings that make Android bind an app on its own.
+func reasonScript() string {
+	return "echo SFPULSE-AUTOFILL\n/system/bin/settings get secure autofill_service 2>&1\n" +
+		"echo SFPULSE-A11Y\n/system/bin/settings get secure enabled_accessibility_services 2>&1\n" +
+		"echo SFPULSE-NOTIF\n/system/bin/settings get secure enabled_notification_listeners 2>&1\n" +
+		"echo SFPULSE-IME\n/system/bin/settings get secure default_input_method 2>&1\n" +
+		"echo SFPULSE-END\n"
+}
+
+// parseRestartReason tells which of those settings names the package. The
+// values are lists of "package/class" separated by colons.
+func parseRestartReason(out, pkg string) string {
+	names := map[string]string{"SFPULSE-AUTOFILL": "autofill", "SFPULSE-A11Y": "accessibility",
+		"SFPULSE-NOTIF": "notifications", "SFPULSE-IME": "keyboard"}
+	section := ""
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if r, ok := names[t]; ok {
+			section = r
+			continue
+		}
+		if t == "SFPULSE-END" {
+			section = ""
+			continue
+		}
+		if section == "" {
+			continue
+		}
+		for _, c := range strings.Split(t, ":") {
+			if strings.HasPrefix(c, pkg+"/") {
+				return section
+			}
+		}
+	}
+	return ""
+}
+
+// restarted notes that a package was found started in the background again.
+// It returns true when Pulse should stop force-stopping it.
+func (m *sleepMgr) restarted(pkg string, now time.Time) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.store.Asleep[pkg]
+	if e == nil {
+		return false
+	}
+	cut := now.Add(-sleepGiveUpWindow).Unix()
+	keep := e.Restarts[:0]
+	for _, t := range e.Restarts {
+		if t >= cut {
+			keep = append(keep, t)
+		}
+	}
+	e.Restarts = append(keep, now.Unix())
+	if len(e.Restarts) >= sleepGiveUpCount {
+		e.GaveUp, e.Restarts = true, nil
+	}
+	m.saveLocked()
+	return e.GaveUp
 }
 
 // check is one round of keeping apps asleep (see the top of this file). It
@@ -390,11 +530,17 @@ func (m *sleepMgr) check() {
 		m.mu.Unlock()
 	}
 	run := m.running()
+	m.round++
+	slowRound := m.round%sleepGaveUpEvery == 0
 	var live []string
 	m.mu.Lock()
 	for _, p := range pkgs {
-		if m.store.Asleep[p] == nil {
+		e := m.store.Asleep[p]
+		if e == nil {
 			continue
+		}
+		if e.GaveUp && !slowRound {
+			continue // backed off: only looked at now and then, to see the user open it
 		}
 		if run[p] {
 			live = append(live, p)
@@ -411,19 +557,50 @@ func (m *sleepMgr) check() {
 		return // App Support is going away or not answering: next round
 	}
 	acts := parseActivities(out)
-	var again []string
+	var again, gaveUp []string
 	for _, p := range live {
 		if acts[p] {
 			m.wakeLocked(p)
 			continue
 		}
 		m.mu.Lock()
-		m.bgSeen[p]++
-		if m.bgSeen[p] >= sleepBgStrikes {
-			again = append(again, p)
-			delete(m.bgSeen, p)
+		backedOff := m.store.Asleep[p] != nil && m.store.Asleep[p].GaveUp
+		strike := false
+		if !backedOff {
+			m.bgSeen[p]++
+			if m.bgSeen[p] >= sleepBgStrikes {
+				strike = true
+				delete(m.bgSeen, p)
+			}
 		}
 		m.mu.Unlock()
+		if !strike {
+			continue
+		}
+		if m.restarted(p, m.now()) {
+			gaveUp = append(gaveUp, p)
+		} else {
+			again = append(again, p)
+		}
+	}
+	if len(gaveUp) > 0 {
+		out, _ := m.shell(sleepTimeout, reasonScript())
+		m.mu.Lock()
+		for _, p := range gaveUp {
+			if e := m.store.Asleep[p]; e != nil {
+				e.Reason = parseRestartReason(out, p)
+			}
+		}
+		m.saveLocked()
+		m.mu.Unlock()
+		for _, p := range gaveUp {
+			why := m.entry(p)
+			reason := "reason unknown"
+			if why != nil && why.Reason != "" {
+				reason = "it is the selected " + why.Reason + " service"
+			}
+			log.Printf("asleep: Android keeps starting %s (%s); it is no longer stopped again", p, reason)
+		}
 	}
 	if len(again) > 0 {
 		_, _ = m.shell(sleepTimeout, forceStopScript(again))
