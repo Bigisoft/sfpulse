@@ -214,34 +214,71 @@ TabItem {
             DetailItem { label: qsTr("Voltage"); value: parent.h ? (parent.h.voltageMv / 1000).toFixed(2) + " V" : "" }
             DetailItem { label: qsTr("Type"); value: parent.h ? parent.h.technology : "" }
 
-            Canvas {
-                id: wear
-                readonly property var hist: parent.h ? parent.h.history : []
-                visible: hist.length >= 2
+            Item { width: 1; height: wearBox.visible ? Theme.paddingLarge : 0 }
+            Item {
+                id: wearBox
+                // Shown once the saved days differ from the factory figure
+                // (the helper's changed); until then the text below explains.
+                visible: !!parent.h && !!parent.h.changed && parent.h.history.length >= 2
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2 * x
                 height: visible ? Theme.itemSizeExtraLarge : 0
-                onHistChanged: requestPaint()
-                onPaint: {
-                    var ctx = getContext("2d")
-                    ctx.reset()
-                    var n = hist.length
-                    if (n < 2)
-                        return
-                    var design = parent.h.designMah || 1
-                    var lo = 70, hi = 100
-                    function yOf(v) { var p = Math.max(lo, Math.min(hi, v * 100 / design)); return height - (p - lo) / (hi - lo) * height }
-                    ctx.strokeStyle = Theme.rgba(Theme.secondaryColor, 0.3)
-                    ctx.lineWidth = 1
-                    ctx.beginPath(); ctx.moveTo(0, yOf(design)); ctx.lineTo(width, yOf(design)); ctx.stroke()
-                    ctx.strokeStyle = Theme.highlightColor
-                    ctx.lineWidth = Math.max(2, Theme.paddingSmall / 2)
-                    ctx.beginPath()
-                    for (var i = 0; i < n; i++) {
-                        var x = i * width / (n - 1), y = yOf(hist[i].fullMah)
-                        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                Label {
+                    id: topLabel
+                    text: "100%"
+                    font.pixelSize: Theme.fontSizeTiny
+                    color: Theme.secondaryColor
+                    y: wear.y + wear.pad - height / 2
+                }
+                Label {
+                    text: "70%"
+                    font.pixelSize: Theme.fontSizeTiny
+                    color: Theme.secondaryColor
+                    y: wear.y + wear.height - wear.pad - height / 2
+                }
+                Canvas {
+                    id: wear
+                    readonly property var h: wearBox.parent.h
+                    readonly property var hist: h ? h.history : []
+                    // room for the line's width at the top and bottom
+                    readonly property real pad: Math.max(2, Theme.paddingSmall / 2)
+                    x: topLabel.width + Theme.paddingSmall
+                    width: parent.width - x
+                    height: parent.height
+                    onHistChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        var ctx = getContext("2d")
+                        ctx.reset()
+                        var n = hist.length
+                        if (n < 2 || !h)
+                            return
+                        var design = h.designMah || 1
+                        var lo = 70, hi = 100
+                        function yOf(v) {
+                            var p = Math.max(lo, Math.min(hi, v * 100 / design))
+                            return pad + (hi - p) / (hi - lo) * (height - 2 * pad)
+                        }
+                        // the original capacity, dashed so it stays visible
+                        // under a curve that touches it (no setLineDash in Qt 5.6)
+                        ctx.strokeStyle = Theme.rgba(Theme.secondaryColor, 0.6)
+                        ctx.lineWidth = 1
+                        var dash = Theme.paddingSmall, y0 = yOf(design)
+                        ctx.beginPath()
+                        for (var dx = 0; dx < width; dx += 2 * dash) {
+                            ctx.moveTo(dx, y0)
+                            ctx.lineTo(Math.min(width, dx + dash), y0)
+                        }
+                        ctx.stroke()
+                        ctx.strokeStyle = Theme.highlightColor
+                        ctx.lineWidth = pad
+                        ctx.beginPath()
+                        for (var i = 0; i < n; i++) {
+                            var x = i * width / (n - 1), y = yOf(hist[i].fullMah)
+                            if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y)
+                        }
+                        ctx.stroke()
                     }
-                    ctx.stroke()
                 }
             }
             Label {
@@ -250,9 +287,9 @@ TabItem {
                 wrapMode: Text.Wrap
                 font.pixelSize: Theme.fontSizeExtraSmall
                 color: Theme.secondaryColor
-                text: !parent.h ? "" : wear.visible
-                      ? qsTr("Capacity since %1 (line at the top = original)").arg(parent.h.since)
-                      : qsTr("Pulse saves the capacity once a day, so a wear curve appears here over time.")
+                text: !parent.h ? "" : wearBox.visible
+                      ? qsTr("Capacity since %1 (dashed line = original)").arg(parent.h.since)
+                      : qsTr("Pulse saves the capacity once a day. A wear curve appears here once it differs from the factory figure.")
             }
             Item { width: 1; height: Theme.paddingLarge }
         }

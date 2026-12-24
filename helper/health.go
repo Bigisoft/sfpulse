@@ -115,6 +115,7 @@ type healthJSON struct {
 	VoltageMv   int         `json:"voltageMv"`
 	Technology  string      `json:"technology"`
 	Learned     bool        `json:"learned"` // false while the gauge still reports exactly the design capacity
+	Changed     bool        `json:"changed"` // the history has a curve to draw (wearChanged)
 	Since       string      `json:"since"`   // first day in the history
 	History     []healthDay `json:"history"`
 }
@@ -130,5 +131,22 @@ func (s *healthStore) reply() healthJSON {
 	if len(hist) > 0 {
 		r.Since = hist[0].Day
 	}
+	r.Changed = wearChanged(hist, n.DesignMah)
 	return r
+}
+
+// wearChanged tells whether the saved days make a wear curve worth drawing:
+// two days or more, and at least one off the design capacity. While the
+// gauge still reports the factory figure every day, the curve would only lie
+// on the top line.
+func wearChanged(hist []healthDay, designMah int) bool {
+	if len(hist) < 2 {
+		return false
+	}
+	for _, d := range hist {
+		if d.FullMah > 0 && d.FullMah != designMah {
+			return true
+		}
+	}
+	return false
 }
