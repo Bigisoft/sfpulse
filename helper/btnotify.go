@@ -145,9 +145,21 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 		}
 	}
 	wait := noticeRetry
+	var failedAt time.Time
 	var retry <-chan time.Time // set only after a failure
+	settle := func() {         // a failure of the same outage counts once
+		select {
+		case <-s.failed:
+		default:
+		}
+	}
 	again := func() {
 		t.dropNotifier(s)
+		settle()
+		if time.Since(failedAt) > 2*noticeRest { // it has worked in between
+			wait = noticeRetry
+		}
+		failedAt = time.Now()
 		retry = time.After(wait)
 		if wait *= 2; wait > noticeRest {
 			wait = noticeRest
@@ -155,16 +167,17 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 	}
 	up := func() {
 		retry = nil
+		t.dropNotifier(s) // nothing may be shown between clearing and starting anew
 		var there bool
 		if err := c.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, notifyName).Store(&there); err != nil || !there {
-			t.dropNotifier(s) // its name coming up is a signal
-			return
+			return // its name coming up is a signal
 		}
 		if err := s.clear(); err != nil {
 			log.Printf("bluetooth: the home screen does not answer: %v (trying again)", err)
 			again()
 			return
 		}
+		settle()
 		t.setNotifier(s)
 	}
 	up()
