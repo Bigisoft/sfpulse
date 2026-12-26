@@ -421,6 +421,17 @@ ApplicationWindow {
         })
     }
 
+    // the switch for reading left and right of earbuds, in the same way
+    function leftRight(done) {
+        call("LeftRight", [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+    }
+    function setLeftRight(on, done) {
+        call("SetLeftRight", [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+            Notices.show(qsTr("Pulse service is not running"), Notice.Short)
+            done(null)
+        })
+    }
+
     // what stopping an app means, for the countdown bar: an Android app stays
     // asleep until it is opened again (the helper's sleep.go)
     function stopNote(id) {

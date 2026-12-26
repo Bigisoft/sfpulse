@@ -20,6 +20,9 @@
 //     the user when one connects or runs low (bluetooth.go). BluetoothNotices
 //     and SetBluetoothNotices are the switch for that, BluetoothBattery is
 //     the list for the app.
+//   - When the user has turned it on (LeftRight, SetLeftRight), it connects to
+//     earbuds now and then to read left and right (btparts.go).
+//     BluetoothParts gives them to the system's Bluetooth page.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
 //     hook: it keeps Android apps whose start at boot was turned off from
 //     starting (bootguard.go). The service does the same when it sees App
@@ -156,6 +159,21 @@ func (a api) BluetoothNotices() (string, *dbus.Error) {
 
 func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
 	return a.bluetooth("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
+}
+
+// LeftRight is the switch for reading left and right of earbuds (btparts.go).
+func (a api) LeftRight() (string, *dbus.Error) {
+	return a.bluetooth("LeftRight", func() interface{} { return setReply{OK: true, On: a.h.bt.leftRightOn()} })
+}
+
+func (a api) SetLeftRight(on bool) (string, *dbus.Error) {
+	return a.bluetooth("SetLeftRight", func() interface{} { return setReply{OK: true, On: a.h.bt.setLeftRight(on)} })
+}
+
+// BluetoothParts is what was read of one connected device, for the system's
+// Bluetooth page.
+func (a api) BluetoothParts(address string) (string, *dbus.Error) {
+	return a.bluetooth("BluetoothParts", func() interface{} { return a.h.bt.partsOf(address) })
 }
 
 // bluetooth is guard without the helper lock: the tracker has its own.
@@ -362,6 +380,8 @@ func main() {
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
+	parts := newPartsReader(h.bt)
+	go parts.loop()
 
 	var err error
 	h.sys, err = dbus.ConnectSystemBus()
@@ -404,6 +424,7 @@ func main() {
 			h.minute(b)
 			h.bat.save()
 			h.mu.Unlock()
+			parts.stop()
 			h.bt.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return

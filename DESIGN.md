@@ -381,6 +381,9 @@ SetBackgroundUse(id, choice)     -> the same, as Android reports it after the ch
 BluetoothBattery()               -> { ok, devices: [{ name, text, connected, ago }] }   connected first, then up to 3 away; ago in seconds
 BluetoothNotices()               -> { ok, on }   the switch for the notices about Bluetooth devices
 SetBluetoothNotices(on)          -> the same, as it is after the change
+LeftRight()                      -> { ok, on }   the switch for reading left and right of earbuds, off by default
+SetLeftRight(on)                 -> the same, as it is after the change
+BluetoothParts(address)          -> { ok, left, right, case }   of a connected device, only what was read and is fresh; for the system's Bluetooth page
 BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }
 Temperatures()                   -> { ok, hottest: item, groups: [id], groupNames: [name], items: [{ id, name, desc, group, tempC, level: normal|warm|hot, sensors }] }
 ```

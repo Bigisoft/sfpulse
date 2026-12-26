@@ -5,15 +5,24 @@ import org.kde.bluezqt 1.0 as BluezQt
 // " - 80%" after "Connected" in the device lists of the system
 // (sfpulse-bluetooth-page.sh puts a Loader for it there), so it must not need
 // anything of Pulse's own window. Empty while BlueZ knows no level: nothing is
-// remembered or guessed here. A device that tells left, right and case apart
-// can be shown too, once something fills in "parts".
+// remembered or guessed here. Left, right and case come from Pulse's service
+// when the user has turned that on; without them the one value is shown.
 Label {
     id: root
 
     property string address
-    property var parts: null    // { left, right, case }, each 0 to 100 or missing
+    // { left, right, case }, each 0 to 100 or missing
+    readonly property var parts: source.item ? source.item.parts : null
     readonly property QtObject device: address !== "" ? BluezQt.Manager.deviceForAddress(address) : null
     readonly property QtObject battery: device && device.connected ? device.battery : null
+
+    // on its own, so that the label stays whole without it
+    Loader {
+        id: source
+        active: !!root.device && root.device.connected
+        source: "BluetoothParts.qml"
+        onLoaded: item.address = Qt.binding(function () { return root.address })
+    }
 
     function known(level) {
         return typeof level === "number" && level >= 0 && level <= 100

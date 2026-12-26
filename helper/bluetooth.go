@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -11,8 +12,8 @@ import (
 )
 
 // Battery levels of Bluetooth devices: what is known about each device and
-// when the user gets a notice. The values come from btwatch.go (BlueZ), the
-// notices go out through btnotify.go; nothing here talks to a bus.
+// when the user gets a notice. The values come from btwatch.go (BlueZ)
+// and, for left and right, from btparts.go; the notices go out through btnotify.go; nothing here talks to a bus.
 //
 //   - A device that connects gets a passing banner with its level, if a level
 //     comes within btWait. A device that was connected before the service
@@ -120,25 +121,35 @@ type btNotifier interface {
 
 // btRecord is what is kept of a device across disconnects and restarts.
 type btRecord struct {
-	Warned int  `json:"warned,omitempty"` // last notice since the level was above 30%: 20 or 10
-	Open   bool `json:"open,omitempty"`   // the user has not dismissed it
+	Warned int `json:"warned,omitempty"` // last notice since the level was above 30%: 20 or 10
+	// the same while left and right are shown: when their reading gets too old
+	// and the one value is back, that one says nothing about the lower side
+	WarnedParts int  `json:"warnedParts,omitempty"`
+	Open        bool `json:"open,omitempty"` // the user has not dismissed it
 	// the last level, for a paired device, and when it was last known to be true
 	Levels *btLevels `json:"levels,omitempty"`
 	Seen   int64     `json:"seen,omitempty"`
+	Reader *btReads  `json:"reader,omitempty"` // of left and right, see btparts.go
 }
 
 type btState struct {
 	NoticesOff bool                 `json:"noticesOff"`
 	Devices    map[string]*btRecord `json:"devices"` // by address
+	LeftRight  bool                 `json:"leftRight,omitempty"`
+	Visit      *btVisit             `json:"visit,omitempty"` // under way, or cut off by a crash
 }
 
 type btDevice struct {
 	addr, name string
 	paired     bool
 	connected  bool
-	since      int64 // when it connected
-	waiting    bool  // its connect banner is still due
-	levels     btLevels
+	since      int64    // when it connected
+	waiting    bool     // its connect banner is still due
+	turn       int      // counts its connections
+	levels     btLevels // what counts now: parts while they are fresh, else single
+	single     btLevels // from BlueZ
+	parts      btLevels // from btparts.go
+	partsAt    int64
 	notice     uint32 // the kept notice now shown
 	shown      string // and its text
 }
@@ -151,11 +162,14 @@ type btTracker struct {
 	inCall bool
 	st     btState
 	dirty  bool
-	devs   map[string]*btDevice // by object path
+	devs   map[string]*btDevice    // by object path
+	hidden map[string]bool         // object paths that are only the reader's own link
+	halt   context.CancelCauseFunc // ends the visit under way, nil without one
+	turns  int
 }
 
 func newBtTracker(file string) *btTracker {
-	t := &btTracker{file: file, now: func() int64 { return time.Now().Unix() }, devs: map[string]*btDevice{}}
+	t := &btTracker{file: file, now: func() int64 { return time.Now().Unix() }, devs: map[string]*btDevice{}, hidden: map[string]bool{}}
 	t.load()
 	return t
 }
@@ -175,6 +189,7 @@ func (t *btTracker) load() {
 			r.Seen = t.now()
 		}
 	}
+	t.cutOff()
 	t.prune()
 }
 
@@ -228,7 +243,7 @@ func (t *btTracker) save() {
 		return
 	}
 	for a, r := range t.st.Devices {
-		if r.Levels == nil && r.Warned == 0 && !r.Open {
+		if r.Levels == nil && r.Warned == 0 && r.WarnedParts == 0 && !r.Open && r.Reader == nil {
 			delete(t.st.Devices, a)
 		}
 	}
@@ -248,12 +263,41 @@ func (t *btTracker) record(d *btDevice) *btRecord {
 	return r
 }
 
-func (t *btTracker) setRecord(d *btDevice, warned int, open bool) {
-	r := t.record(d)
-	if r.Warned != warned || r.Open != open {
-		r.Warned, r.Open = warned, open
+// warned is the last low notice that counts for what is shown now.
+func (r *btRecord) warned(parts bool) *int {
+	if parts {
+		return &r.WarnedParts
+	}
+	return &r.Warned
+}
+
+func (t *btTracker) setOpen(d *btDevice, open bool) {
+	if r := t.record(d); r.Open != open {
+		r.Open = open
 		t.dirty = true
 	}
+}
+
+// rearm lets a low level give its notices again.
+func (t *btTracker) rearm(d *btDevice) {
+	if w := t.record(d).warned(d.levels.split()); *w != 0 {
+		*w = 0
+		t.dirty = true
+	}
+	t.setOpen(d, false)
+}
+
+// setWarned notes a low notice for both kinds of level, so that a change from
+// one to the other does not repeat it.
+func (t *btTracker) setWarned(d *btDevice, step int) {
+	r := t.record(d)
+	for _, w := range []*int{&r.Warned, &r.WarnedParts} {
+		if *w == 0 || step < *w {
+			*w = step
+			t.dirty = true
+		}
+	}
+	t.setOpen(d, true)
 }
 
 // btFacts is what BlueZ said about a device; nil is "not mentioned".
@@ -274,8 +318,8 @@ func (t *btTracker) snapshot(devs map[string]btFacts, levels map[string]btLevels
 		for path, f := range devs {
 			t.apply(path, f, false)
 			if d := t.devs[path]; d != nil && d.connected {
-				d.levels = levels[path].checked()
-				t.check(d)
+				d.single = levels[path].checked()
+				t.refresh(d)
 			}
 		}
 	})
@@ -287,6 +331,9 @@ func (t *btTracker) device(path string, f btFacts) {
 }
 
 func (t *btTracker) apply(path string, f btFacts, live bool) {
+	if t.hidden[path] {
+		return
+	}
 	d := t.devs[path]
 	if d == nil {
 		if f.addr == nil { // a change of something never announced
@@ -313,7 +360,9 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 	if f.connected != nil && *f.connected != d.connected {
 		t.lastSeen(d)
 		d.connected = *f.connected
-		d.levels = btLevels{}
+		d.levels, d.single, d.parts = btLevels{}, btLevels{}, btLevels{}
+		t.turns++
+		d.turn = t.turns
 		d.waiting = d.connected && live
 		d.since = t.now()
 		if live || !d.connected {
@@ -328,13 +377,20 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 func (t *btTracker) setLevels(path string, l btLevels) {
 	t.do(func() {
 		if d := t.devs[path]; d != nil && d.connected {
-			if l = l.checked(); l.text() == "" {
-				t.lastSeen(d)
-			}
-			d.levels = l
-			t.check(d)
+			d.single = l.checked()
+			t.refresh(d)
 		}
 	})
+}
+
+// refresh works out what counts now and brings the notices in line with it.
+func (t *btTracker) refresh(d *btDevice) {
+	l := t.present(d)
+	if l.text() == "" {
+		t.lastSeen(d)
+	}
+	d.levels = l
+	t.check(d)
 }
 
 // lastSeen notes that the level of a device was true until now.
@@ -364,6 +420,7 @@ func (t *btTracker) remove(path string, forget bool) {
 	t.do(func() {
 		d := t.devs[path]
 		t.drop(path)
+		delete(t.hidden, path)
 		if d != nil && forget && t.st.Devices[d.addr] != nil {
 			delete(t.st.Devices, d.addr)
 			t.dirty = true
@@ -442,6 +499,9 @@ func (t *btTracker) drop(path string) {
 func (t *btTracker) setCall(on bool) {
 	t.do(func() {
 		t.inCall = on
+		if on {
+			t.interrupt(errSound)
+		}
 		t.checkAll()
 	})
 }
@@ -478,7 +538,7 @@ func (t *btTracker) dismissed(id uint32) {
 		for _, d := range t.devs {
 			if id != 0 && d.notice == id {
 				d.notice, d.shown = 0, ""
-				t.setRecord(d, t.record(d).Warned, false)
+				t.setOpen(d, false)
 			}
 		}
 	})
@@ -527,8 +587,8 @@ func (t *btTracker) withdraw(d *btDevice) {
 		t.out.closeNotice(d.notice)
 	}
 	d.notice, d.shown = 0, ""
-	if r := t.st.Devices[d.addr]; r != nil {
-		t.setRecord(d, r.Warned, false)
+	if t.st.Devices[d.addr] != nil {
+		t.setOpen(d, false)
 	}
 }
 
@@ -551,7 +611,7 @@ func (t *btTracker) check(d *btDevice) {
 		return
 	}
 	if low > btRearm {
-		t.setRecord(d, 0, false)
+		t.rearm(d)
 	}
 	if !d.paired {
 		return
@@ -585,13 +645,14 @@ func (t *btTracker) check(d *btDevice) {
 	}
 	summary := fmt.Sprintf("%s: %d%% battery left", name, low)
 	r := t.record(d)
-	due := r.Warned == 0 || step < r.Warned
+	warned := *r.warned(d.levels.split())
+	due := warned == 0 || step < warned
 	switch {
 	case due && !t.inCall:
 		// the connect banner has just said the level: then without a second one
 		t.show(d, summary, body, !bannered, step)
 	case d.notice != 0 && d.shown != summary+body, d.notice == 0 && r.Open && !due:
-		t.show(d, summary, body, false, r.Warned)
+		t.show(d, summary, body, false, warned)
 	}
 }
 
@@ -602,5 +663,5 @@ func (t *btTracker) show(d *btDevice, summary, body string, popup bool, warned i
 		return
 	}
 	d.notice, d.shown = id, summary+body
-	t.setRecord(d, warned, true)
+	t.setWarned(d, warned)
 }
