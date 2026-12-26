@@ -100,6 +100,12 @@ func (f *fakeBlue) call(ctx context.Context, p, method string, args ...interface
 		for p, d := range f.found {
 			f.objs[p] = d
 		}
+	case "dev_other Connect":
+		f.mu.Unlock()
+		if extra != nil {
+			_ = extra()
+		}
+		return dbus.Error{Name: "org.bluez.Error.Failed"}
 	case "dev_side Connect":
 		if _, ok := f.objs[sidePath]; !ok {
 			f.mu.Unlock()
@@ -183,7 +189,7 @@ func (p *partsTest) reader() {
 	p.r = newPartsReader(p.btTracker)
 	p.r.limits = partsTimes{poll: ms, search: 40 * ms, second: 10 * ms, connect: 200 * ms, services: 40 * ms,
 		report: 40 * ms, caseReport: 10 * ms, settle: ms, guard: 20 * ms, guardPoll: ms, cleanup: 200 * ms,
-		again: ms, atOnce: 50 * ms, refused: 60 * ms, calm: 10 * ms}
+		again: ms, instant: 30 * ms, atOnce: 60 * ms, refused: 60 * ms, calm: 10 * ms}
 	p.r.open = func() (partsLink, error) { p.f.opened++; return fakeLink{p.f}, nil }
 	p.r.silent = func(context.Context) error { return p.sound }
 	p.r.awake = func() func() { return func() {} }
@@ -1047,7 +1053,14 @@ func TestPartsSearchesAgainWhenBlueZForgot(t *testing.T) {
 
 func TestPartsWaitsUntilTheSoundConnectionStands(t *testing.T) {
 	for what, change := range map[string]func(p *partsTest, up bool){
-		"services": func(p *partsTest, up bool) { p.f.set(padPath, bluezDevice, "ServicesResolved", up) },
+		"half connected": func(p *partsTest, up bool) {
+			p.f.set(padPath, bluezDevice, "ServicesResolved", up)
+			p.f.mu.Lock()
+			defer p.f.mu.Unlock()
+			if delete(p.f.objs, padPath+"/fd0"); up {
+				p.f.objs[padPath+"/fd0"] = map[string]map[string]dbus.Variant{"org.bluez.MediaTransport1": {}}
+			}
+		},
 		"channel": func(p *partsTest, up bool) {
 			p.f.mu.Lock()
 			defer p.f.mu.Unlock()
@@ -1066,12 +1079,19 @@ func TestPartsWaitsUntilTheSoundConnectionStands(t *testing.T) {
 		change(p, true)
 		p.wantCalls(what+" there", p.pass(100), wholeVisit)
 	}
+	// BlueZ leaves ServicesResolved false for earbuds that connected by themselves
 	p := newPartsTest(t)
+	p.f.set(padPath, bluezDevice, "ServicesResolved", false)
+	p.wantCalls("the music channel is proof enough", p.pass(30), wholeVisit)
+	// a headset for calls has no such channel
+	p = newPartsTest(t)
 	p.f.set(padPath, bluezDevice, "UUIDs", []string{"0000111e-0000-1000-8000-00805f9b34fb"})
 	p.f.mu.Lock()
 	delete(p.f.objs, padPath+"/fd0")
 	p.f.mu.Unlock()
-	p.wantCalls("a headset for calls has no music channel", p.pass(30), wholeVisit)
+	p.f.set(padPath, bluezDevice, "ServicesResolved", false)
+	p.wantCalls("not yet", p.pass(30), "")
+	p.wantCalls("connected long enough", p.pass(100), wholeVisit)
 }
 
 func TestPartsLooksTwiceAtTheSameConnection(t *testing.T) {
@@ -1113,6 +1133,186 @@ func TestPartsTheLogNamesTheStep(t *testing.T) {
 		p.pass(30)
 		if !strings.Contains(out.String(), "left and right: "+want) || strings.Contains(out.String(), "dev_") {
 			t.Errorf("want %q, got %q", want, out.String())
+		}
+	}
+}
+
+// goAway has the earbuds disconnect.
+func (p *partsTest) goAway() {
+	p.f.set(padPath, bluezDevice, "Connected", false)
+	p.disconnect()
+}
+
+func (p *partsTest) onConnect(f func(try int) error) {
+	tries := 0
+	p.f.on["dev_side Connect"] = func() error { tries++; return f(tries) }
+}
+
+// What can have been our doing counts as a loss, the rest does not.
+func TestPartsWhichLossCounts(t *testing.T) {
+	const ms = time.Millisecond
+	const calm, slow = 150 * ms, 150 * ms // slow is more than a refusal here
+	for _, c := range []struct {
+		what string
+		// what a connect does, by the time since the first one; true: it ends
+		connect func(p *partsTest, since time.Duration, try int) error
+		through int // the try that gets through
+		lost    bool
+	}{
+		{"soon after the search", func(p *partsTest, since time.Duration, try int) error {
+			if try == 2 {
+				p.goAway()
+			}
+			return nil
+		}, 0, true},
+		{"long after it, all refused", func(p *partsTest, since time.Duration, try int) error {
+			if since > 2*calm {
+				p.goAway()
+			}
+			return nil
+		}, 0, false},
+		{"in a try that was more than a refusal", func(p *partsTest, since time.Duration, try int) error {
+			if since > 2*calm {
+				time.Sleep(slow)
+				p.goAway()
+			}
+			return nil
+		}, 0, true},
+		{"in a long try that a call ends", func(p *partsTest, since time.Duration, try int) error {
+			if try == 5 {
+				time.Sleep(2 * calm)
+				p.setCall(true)
+				p.goAway()
+				return context.Canceled
+			}
+			return nil
+		}, 5, true},
+		{"after it got through late", func(p *partsTest, since time.Duration, try int) error {
+			if try == 5 {
+				time.Sleep(2 * calm)
+				p.goAway()
+			}
+			return nil
+		}, 5, true},
+	} {
+		p := newPartsTest(t)
+		p.r.limits.instant, p.r.limits.atOnce, p.r.limits.refused, p.r.limits.calm = 100*ms, time.Minute, time.Minute, calm
+		p.r.limits.connect = time.Minute
+		p.refuse(1 << 30)
+		if c.through > 0 {
+			p.refuse(c.through - 1)
+		}
+		var start time.Time
+		p.onConnect(func(try int) error {
+			if try == 1 {
+				start = time.Now()
+			}
+			return c.connect(p, time.Since(start), try)
+		})
+		p.pass(30)
+		p.wantClean()
+		if r := p.reads(); (r.Stop == "lost") != c.lost {
+			t.Errorf("%s: %+v", c.what, r)
+		}
+	}
+}
+
+// What was sent keeps its effect for a while: a slow try, and a second search.
+func TestPartsLossSoonAfterSomethingWasSent(t *testing.T) {
+	const ms = time.Millisecond
+	for _, second := range []bool{false, true} {
+		p := newPartsTest(t)
+		p.r.limits.instant, p.r.limits.atOnce, p.r.limits.refused, p.r.limits.calm = 100*ms, time.Minute, time.Minute, 400*ms
+		p.refuse(1 << 30)
+		var start time.Time
+		sent := 0
+		p.onConnect(func(try int) error {
+			switch {
+			case try == 1:
+				start = time.Now()
+			case sent > 0 && try > sent+1:
+				p.goAway()
+			case sent == 0 && time.Since(start) > 500*ms:
+				if sent = try; !second {
+					time.Sleep(150 * ms)
+					break
+				}
+				p.f.mu.Lock()
+				delete(p.f.objs, sidePath)
+				p.f.mu.Unlock()
+			}
+			return nil
+		})
+		p.pass(30)
+		p.wantClean()
+		if r := p.reads(); r.Stop != "lost" {
+			t.Errorf("second search %v: %+v", second, r)
+		}
+	}
+}
+
+// Refused first, then real tries that fail: at times the radio was taken back,
+// but not every time.
+func TestPartsRealFailuresAfterWaitingEndIt(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.refused = time.Minute
+	p.r.limits.connect = time.Minute
+	p.st.Devices[padAddr].Reader = &btReads{Late: partsLate - 1}
+	p.pass(3700)
+	if r := p.reads(); !r.OK || r.Late != 0 {
+		t.Fatalf("a success forgets them: %+v", r)
+	}
+	for i := 1; i <= partsLate; i++ {
+		p.refuse(2)
+		p.onConnect(func(try int) error {
+			if try > 2 {
+				time.Sleep(80 * time.Millisecond)
+				return dbus.Error{Name: "org.bluez.Error.Failed"}
+			}
+			return nil
+		})
+		p.pass(3700)
+		if r := p.reads(); r.Fails != 0 || (r.Stop != "") != (i == partsLate) {
+			t.Fatalf("visit %d: %+v", i, r)
+		}
+	}
+}
+
+func TestPartsFoundAnewElsewhereOrNotAtAll(t *testing.T) {
+	const other = "/org/bluez/hci0/dev_other"
+	for _, again := range []bool{true, false} {
+		p := newPartsTest(t)
+		p.refuse(1 << 30)
+		p.f.on["dev_other Connect"] = func() error {
+			if p.leftover() != other {
+				t.Errorf("noted for the tidy-up: %s", p.leftover())
+			}
+			return nil
+		}
+		p.onConnect(func(try int) error {
+			if try == 3 {
+				p.f.mu.Lock()
+				delete(p.f.objs, sidePath)
+				p.f.found = nil
+				if again {
+					p.f.found = btObjects{other: device("Some Buds", "RSSI")}
+				}
+				p.f.mu.Unlock()
+			}
+			return nil
+		})
+		calls := p.pass(30)
+		if strings.Contains(calls, "dev_other Connect") != again {
+			t.Errorf("found again %v: %s", again, calls)
+		}
+		p.wantClean()
+		p.f.mu.Lock()
+		if _, left := p.f.objs[other]; left {
+			t.Error("the new one is left behind")
+		}
+		p.f.mu.Unlock()
+		if r := p.reads(); r.Fails != 0 || r.Busy != 1 {
+			t.Errorf("found again %v: %+v", again, r)
 		}
 	}
 }
