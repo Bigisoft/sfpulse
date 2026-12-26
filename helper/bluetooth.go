@@ -157,6 +157,7 @@ type btState struct {
 type btDevice struct {
 	addr, name string
 	paired     bool
+	worn       bool // headphones or a headset
 	connected  bool
 	since      int64    // when it connected
 	waiting    bool     // its connect banner is still due
@@ -321,6 +322,7 @@ func (t *btTracker) setWarned(d *btDevice, step int) {
 type btFacts struct {
 	addr, name        *string
 	paired, connected *bool
+	worn              *bool // headphones or a headset
 }
 
 // snapshot replaces everything by what BlueZ knows now. Connected devices in
@@ -370,6 +372,9 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 	}
 	if f.name != nil {
 		d.name = cleanName(*f.name)
+	}
+	if f.worn != nil {
+		d.worn = *f.worn
 	}
 	if f.paired != nil {
 		d.paired = *f.paired
@@ -506,7 +511,7 @@ func (t *btTracker) reply() btReply {
 				row := newBtRow(d.name, d.levels)
 				row.Connected = true
 				if r := t.st.Devices[d.addr]; r != nil && t.st.LeftRight {
-					row.Note = r.Reader.note(t.now())
+					row.Note = r.Reader.note(t.now(), d.worn)
 				}
 				here = append(here, row)
 			}

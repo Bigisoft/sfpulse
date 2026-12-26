@@ -22,8 +22,10 @@ func TestLinkKinds(t *testing.T) {
 	os.Mkdir(filepath.Join(dir, "wifi7", "phy80211"), 0700)
 	add("cell3", "3", "65534")
 	add("tun0", "4", "65534")
+	add("vpn0", "5", "65534")
+	os.WriteFile(filepath.Join(dir, "vpn0", "tun_flags"), []byte("0x1001"), 0600)
 	l := newLinkTable(dir)
-	for i, want := range map[uint32]string{1: linkSkip, 2: linkWifi, 3: "", 4: "", 9: linkGone} {
+	for i, want := range map[uint32]string{1: linkSkip, 2: linkWifi, 3: "", 4: "", 5: linkSkip, 9: linkGone} {
 		if got := l.look()(i); got != want {
 			t.Errorf("interface %d: %q, want %q", i, got, want)
 		}

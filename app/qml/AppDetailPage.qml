@@ -58,6 +58,7 @@ Page {
                 width: Theme.iconSizeLauncher
                 icon: page.d ? page.d.icon : ""
                 kind: page.d ? page.d.kind : ""
+                opacity: page.d ? 1 : 0   // its place is kept
             }
 
             Label {

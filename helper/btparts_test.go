@@ -902,7 +902,7 @@ func TestPartsAnOldLossIsForgotten(t *testing.T) {
 func TestPartsNeverAnswered(t *testing.T) {
 	for icon, want := range map[string]string{"audio-headset": "Pad 100% none", "audio-card": "Pad 100%"} {
 		p := newPartsTest(t)
-		p.f.set(padPath, bluezDevice, "Icon", icon)
+		p.device(padPath, deviceFacts(map[string]dbus.Variant{"Icon": v(icon)}))
 		p.f.mu.Lock()
 		p.f.found = nil
 		p.f.mu.Unlock()

@@ -210,6 +210,10 @@ func deviceFacts(p map[string]dbus.Variant) btFacts {
 	}
 	f.addr, f.name = text("Address"), text("Alias")
 	f.paired, f.connected = flag("Paired"), flag("Connected")
+	if icon := text("Icon"); icon != nil {
+		worn := *icon == "audio-headphones" || *icon == "audio-headset"
+		f.worn = &worn
+	}
 	return f
 }
 

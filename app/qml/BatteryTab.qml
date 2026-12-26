@@ -35,6 +35,7 @@ TabItem {
     // everything of the first screen is there: the parts come one by one, and
     // rows must not push the list down under a finger
     readonly property bool settled: !app.helperUp || app.nightKnown && app.btKnown
+                                    && (!!app.battery || app.batteryError.length > 0)
     signal replay()
 
     flickable: list
@@ -172,7 +173,7 @@ TabItem {
             // one line each; the pages behind them have the rest
             Column {
                 width: parent.width
-                visible: app.helperUp && !root.noPrev
+                visible: !root.prev || !!root.b   // not before the figures above them
 
                 SummaryRow {
                     visible: !root.prev && !!app.night && !!app.night.last

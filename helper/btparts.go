@@ -120,7 +120,6 @@ type btReads struct {
 	LostAt int64  `json:"lostAt,omitempty"` // the last of them
 	Pause  int64  `json:"pause,omitempty"`  // no visits until then
 	Kind   bool   `json:"kind,omitempty"`   // it has the service for left and right
-	Worn   bool   `json:"worn,omitempty"`   // it calls itself headphones or a headset
 }
 
 func (v *btReads) paused(now int64) bool { return now < v.Pause }
@@ -128,11 +127,11 @@ func (v *btReads) paused(now int64) bool { return now < v.Pause }
 // note is what the list says about a device that is no longer visited. A
 // speaker or a car, which knows no left and right, has nothing to say; a pair
 // of headphones that never answered says that.
-func (v *btReads) note(now int64) string {
+func (v *btReads) note(now int64, worn bool) string {
 	switch {
 	case v == nil:
 	case !v.Kind:
-		if v.Worn && (v.Stop == "failed" || v.Stop == "other") {
+		if worn && (v.Stop == "failed" || v.Stop == "other") {
 			return "none"
 		}
 	case v.Stop == "failed" || v.Stop == "lost":
@@ -184,7 +183,7 @@ func (t *btTracker) leftRightReply() leftRightReply {
 	defer t.mu.Unlock()
 	rep := leftRightReply{OK: true, On: t.st.LeftRight}
 	for _, r := range t.st.Devices {
-		rep.Stopped = rep.Stopped || rep.On && r.Reader.note(t.now()) == "stopped"
+		rep.Stopped = rep.Stopped || rep.On && r.Reader.note(t.now(), false) == "stopped"
 	}
 	return rep
 }
@@ -389,17 +388,6 @@ func (t *btTracker) isKind(g partsTarget) {
 	t.do(func() {
 		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil && !r.Reader.Kind {
 			r.Reader.Kind = true
-			t.dirty = true
-		}
-	})
-}
-
-func (t *btTracker) isWorn(g partsTarget, d map[string]dbus.Variant) {
-	icon, _ := d["Icon"].Value().(string)
-	worn := icon == "audio-headphones" || icon == "audio-headset"
-	t.do(func() {
-		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil && r.Reader.Worn != worn {
-			r.Reader.Worn = worn
 			t.dirty = true
 		}
 	})
@@ -642,7 +630,6 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 	if !isAudio(d) {
 		return none, errOther
 	}
-	r.t.isWorn(g, d)
 	*before = soundChannels(objs, g.path)
 	*sent = true
 	side, err := r.search(ctx, l, objs, adapter, g)
