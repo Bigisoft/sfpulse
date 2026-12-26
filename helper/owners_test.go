@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 
@@ -201,5 +202,14 @@ func TestNoticeSignal(t *testing.T) {
 	}
 	if _, _, r := noticeSignal(o, ownerSignal(busItself, notifyName, trueSender, ":1.7")); !r {
 		t.Error("the new home screen is missed")
+	}
+}
+
+func TestSubscribed(t *testing.T) {
+	if subscribed(nil) != nil || subscribed(dbus.Error{Name: systemdName + ".AlreadySubscribed"}) != nil {
+		t.Error("subscribed is subscribed")
+	}
+	if subscribed(dbus.Error{Name: systemdName + ".Other"}) == nil || subscribed(errors.New("x")) == nil {
+		t.Error("a failure is left out")
 	}
 }

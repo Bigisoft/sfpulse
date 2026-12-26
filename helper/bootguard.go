@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -326,7 +327,7 @@ func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
 		return err
 	}
 	// systemd only sends unit signals to connections that asked for them
-	if err := mgr("Subscribe").Err; err != nil {
+	if err := subscribed(mgr("Subscribe").Err); err != nil {
 		return err
 	}
 	if err := c.AddMatchSignal(dbus.WithMatchSender(sd), dbus.WithMatchObjectPath(path),
@@ -367,7 +368,7 @@ func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
 		for sig := range ch {
 			news, restarted := unitSignal(o, sig, path)
 			if restarted { // it knows nothing of who had asked for signals
-				if err := mgr("Subscribe").Err; err != nil {
+				if err := subscribed(mgr("Subscribe").Err); err != nil {
 					log.Printf("App Support signals: %v", err)
 				}
 			}
@@ -392,4 +393,13 @@ func unitSignal(o owners, sig *dbus.Signal, unit dbus.ObjectPath) (news, restart
 	}
 	return o.sent(sig, systemdName) && sig.Path == unit &&
 		sig.Name == "org.freedesktop.DBus.Properties.PropertiesChanged", false
+}
+
+// subscribed: asking systemd for its signals a second time is no failure.
+func subscribed(err error) error {
+	var refused dbus.Error
+	if errors.As(err, &refused) && refused.Name == systemdName+".AlreadySubscribed" {
+		return nil
+	}
+	return err
 }
