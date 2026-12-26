@@ -173,7 +173,7 @@ case "$tool $1 $2" in
   esac ;;
 "dumpsys package "*) echo "    versionCode=1 minSdk=21 targetSdk=$(cat "$D/sdk.$2" 2>/dev/null || echo 34)" ;;
 "am get-standby-bucket "*) echo 5 ;;
-"am force-stop "*) echo "$2" >> "$D/stopped" ;;
+"am force-stop "*) [ ! -e "$D/unstoppable" ] || exit 1; echo "$2" >> "$D/stopped" ;;
 esac
 `
 
@@ -233,7 +233,11 @@ func (a *scriptAndroid) android(pkg, choice string) { // what Android's own page
 	} else if choice == bgUnrestricted {
 		sign = "+"
 	}
-	_, _ = a.shell(0, "/system/bin/cmd appops set "+pkg+" "+opRunAny+" "+mode+"\n/system/bin/cmd deviceidle whitelist "+sign+pkg+"\n")
+	script := "/system/bin/cmd appops set " + pkg + " " + opRunAny + " " + mode + "\n/system/bin/cmd deviceidle whitelist " + sign + pkg + "\n"
+	if readTrim(filepath.Join(a.dir, "sdk."+pkg)) == "25" { // an app for Android 7
+		script += "/system/bin/cmd appops set " + pkg + " " + opRunIn + " " + mode + "\n"
+	}
+	_, _ = a.shell(0, script)
 }
 
 func scriptSleep(t *testing.T) (*scriptAndroid, *sleepMgr) {
@@ -351,6 +355,7 @@ func TestAndroidsPageWhileAsleep(t *testing.T) {
 		for _, c := range []string{bgUnrestricted, bgOptimized} {
 			for _, then := range []string{"wake", "stop again", "Android restart"} {
 				a, m := scriptSleep(t)
+				a.put("sdk."+igPkg, "25")
 				a.android(igPkg, first)
 				if err := m.put([]string{igPkg}); err != nil {
 					t.Fatal(err)
@@ -377,6 +382,9 @@ func TestAndroidsPageWhileAsleep(t *testing.T) {
 				}
 				if r := m.background(igPkg); r.Asleep || r.State != c {
 					t.Errorf("%s, then %s, then %s: %+v", first, c, then, r)
+				}
+				if got, want := a.state(igPkg), fmt.Sprintf("none none %v", c == bgUnrestricted); got != want {
+					t.Errorf("%s, then %s, then %s: Android has %q, want %q", first, c, then, got, want)
 				}
 			}
 		}
@@ -420,6 +428,50 @@ func TestWakeThatAndroidDidNotTakeIsTriedAgain(t *testing.T) {
 		if r := m.background(igPkg); r.State != bgUnrestricted {
 			t.Errorf("%s: %+v", broken, r)
 		}
+	}
+}
+
+// Without knowing what to give back nothing is stopped or changed, and an
+// app already asleep keeps what was saved.
+func TestStopWithoutAnswerChangesNothing(t *testing.T) {
+	for _, asleep := range []bool{false, true} {
+		a, m := scriptSleep(t)
+		a.android(igPkg, bgUnrestricted)
+		if asleep {
+			if err := m.put([]string{igPkg}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		before := a.state(igPkg)
+		os.Remove(filepath.Join(a.dir, "stopped"))
+		a.put("broken", "")
+		if err := m.put([]string{igPkg}); err == nil {
+			t.Error("reported as stopped")
+		}
+		if _, err := os.Stat(filepath.Join(a.dir, "stopped")); err == nil || a.state(igPkg) != before {
+			t.Errorf("changed to %q", a.state(igPkg))
+		}
+		os.Remove(filepath.Join(a.dir, "broken"))
+		if r := m.background(igPkg); r.Asleep != asleep || r.State != bgUnrestricted {
+			t.Errorf("asleep %v: %+v", asleep, r)
+		}
+	}
+}
+
+func TestStopThatFailsChangesNothing(t *testing.T) {
+	a, m := scriptSleep(t)
+	a.android(igPkg, bgUnrestricted)
+	a.put("unstoppable", "")
+	if err := m.put([]string{igPkg}); err == nil || m.asleep(igPkg) || a.state(igPkg) != "none none true" {
+		t.Errorf("%v, asleep %v, %q", err, m.asleep(igPkg), a.state(igPkg))
+	}
+}
+
+func TestRestoreHookRetriesWhatFailed(t *testing.T) {
+	s := restoreHookScript(nil, "x\n")
+	i, j := strings.Index(s, "*SFPULSE-NOT-RESTORED*)"), strings.Index(s, "*\"SFPULSE restored\"*)")
+	if i < 0 || j < i {
+		t.Errorf("a failed restore must not delete the hook:\n%s", s)
 	}
 }
 

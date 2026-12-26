@@ -155,22 +155,29 @@ func (m *sleepMgr) saveLocked() {
 
 // ---------- scripts (package names are checked with pkgRe, which allows no quotes) ----------
 
+// sleepScript first reads what is there. An app whose settings cannot be read
+// is left alone (SFPULSE-UNREADABLE): Pulse could not give them back. The same
+// goes for one that could not be force-stopped.
 func sleepScript(pkgs []string) string {
 	var b strings.Builder
 	for _, p := range pkgs {
 		q := "'" + p + "'"
-		b.WriteString("echo 'SFPULSE-PKG " + p + "'\n")
+		b.WriteString("echo 'SFPULSE-PKG " + p + "'\nok=1\n")
 		for _, op := range sleepOps {
-			b.WriteString("echo 'SFPULSE-OP " + op + "'\n/system/bin/cmd appops get " + q + " " + op + " 2>&1\n")
+			b.WriteString("v=$(/system/bin/cmd appops get " + q + " " + op + " 2>&1)\n" +
+				"echo 'SFPULSE-OP " + op + "'\necho \"$v\"\n" +
+				"case \"$v\" in (*\"" + op + ": \"*|*\"No operations\"*) ;; (*) ok=0 ;; esac\n")
 		}
-		b.WriteString("echo SFPULSE-ALLOW\n/system/bin/cmd deviceidle whitelist '=" + p + "' 2>&1\n")
+		b.WriteString("v=$(/system/bin/cmd deviceidle whitelist '=" + p + "' 2>&1)\n" +
+			"echo SFPULSE-ALLOW\necho \"$v\"\ncase \"$v\" in (true|false) ;; (*) ok=0 ;; esac\n")
 		b.WriteString("echo SFPULSE-BUCKET\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
-		b.WriteString("/system/bin/am force-stop " + q + " && echo SFPULSE-STOPPED\n")
+		b.WriteString("if [ $ok = 0 ]; then echo SFPULSE-UNREADABLE\n")
+		b.WriteString("elif /system/bin/am force-stop " + q + "; then echo SFPULSE-STOPPED\n")
 		for _, op := range sleepOps {
 			b.WriteString("/system/bin/cmd appops set " + q + " " + op + " ignore && echo 'SFPULSE-SET " + op + "'\n")
 		}
 		b.WriteString("/system/bin/cmd deviceidle whitelist '-" + p + "' >/dev/null 2>&1\n")
-		b.WriteString("/system/bin/am set-standby-bucket " + q + " restricted >/dev/null 2>&1\n")
+		b.WriteString("/system/bin/am set-standby-bucket " + q + " restricted >/dev/null 2>&1\nfi\n")
 		b.WriteString("echo SFPULSE-BUCKETNOW\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
 		b.WriteString("echo SFPULSE-END\n")
 	}
@@ -206,8 +213,10 @@ func wakeScript(pkg string, e *sleepEntry) string {
 	}
 	// last, so that a wake that failed half way still counts as asleep
 	b.WriteString("[ $ok = 1 ] && { " + strings.TrimSuffix(set(opRunAny), "\n") + "; }\n;;\n")
-	// changed on Android's battery page while it slept: that choice stays
-	b.WriteString("(*\"" + opRunAny + ": \"*|*\"No operations\"*)\n" + set(opRunIn) + ";;\n")
+	// changed on Android's battery page while it slept: that choice stays. The
+	// page sets RUN_IN_BACKGROUND too, but only for old apps; the others ignore it.
+	b.WriteString("(*\"" + opRunAny + ": \"*|*\"No operations\"*)\n" +
+		"/system/bin/cmd appops set " + q + " " + opRunIn + " allow >/dev/null 2>&1 || ok=0\n;;\n")
 	b.WriteString("(*\"No UID for\"*|*\"Unknown package\"*) ;;\n") // no longer installed: nothing to restore
 	b.WriteString("(*) ok=0 ;;\nesac\n")
 	if name, ok := bucketByNum[e.Bucket]; e.SetBucket && ok {
@@ -250,6 +259,7 @@ type sleepResult struct {
 	bucket    int
 	bucketNow int
 	allow     bool // on the battery allow list, put there by the user
+	unread    bool // its settings could not be read, nothing was done
 	stopped   bool
 	opsSet    int
 }
@@ -324,6 +334,8 @@ func parseSleepOutput(out string) map[string]*sleepResult {
 			section = "BUCKET"
 		case t == "SFPULSE-BUCKETNOW":
 			section = "BUCKETNOW"
+		case t == "SFPULSE-UNREADABLE":
+			cur.unread = true
 		case t == "SFPULSE-STOPPED":
 			cur.stopped = true
 		case strings.HasPrefix(t, "SFPULSE-SET "):
@@ -362,11 +374,13 @@ func (m *sleepMgr) put(pkgs []string) error {
 	out, err := m.shell(sleepTimeout+time.Duration(len(pkgs))*5*time.Second, sleepScript(pkgs))
 	res := parseSleepOutput(out)
 	var failed []string
+	unread := false
 	m.mu.Lock()
 	for _, p := range pkgs {
 		r := res[p]
 		if r == nil || !r.stopped {
 			failed = append(failed, p)
+			unread = unread || r != nil && r.unread
 			continue
 		}
 		if r.opsSet < len(sleepOps) {
@@ -378,7 +392,7 @@ func (m *sleepMgr) put(pkgs []string) error {
 			e.GaveUp, e.Reason, e.Restarts = false, "", nil
 			if mode := r.ops[opRunAny]; mode != "" && mode != "ignore" {
 				// changed on Android's battery page while it slept
-				ops := map[string]string{opRunIn: e.Ops[opRunIn], opRunAny: mode}
+				ops := map[string]string{opRunIn: mode, opRunAny: mode}
 				e.Ops, e.Allow = ops, r.allow
 			} else if r.allow {
 				e.Allow = true // it asked to be put on the allow list, or 1.6 left it there
@@ -395,6 +409,9 @@ func (m *sleepMgr) put(pkgs []string) error {
 	if len(failed) > 0 {
 		if err != nil && len(res) == 0 {
 			return errNoAndroid
+		}
+		if unread {
+			return fmt.Errorf("Android did not answer, not stopped: %s", strings.Join(failed, ", "))
 		}
 		return fmt.Errorf("could not stop %s: %s", strings.Join(failed, ", "), strings.TrimSpace(lastLine(out)))
 	}

@@ -186,6 +186,7 @@ done
 SFPULSE_EOF
 )
     case "$out" in
+      *SFPULSE-NOT-RESTORED*) ;; # try again, at the latest at the next start
       *"SFPULSE restored"*) rm -f '` + restoreHook + `'; exit 0 ;;
     esac
     n=$((n+1))
