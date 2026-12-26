@@ -99,6 +99,10 @@ func facts(connected bool) btFacts {
 
 func (b *btTest) connect()    { b.device(padPath, facts(true)) }
 func (b *btTest) disconnect() { b.device(padPath, facts(false)) }
+func (b *btTest) disconnect2(addr string) {
+	off := false
+	b.device(padPath, btFacts{addr: &addr, connected: &off})
+}
 func (b *btTest) level(v int) { b.setLevels(padPath, btLevels{Level: pct(v)}) }
 
 func (b *btTest) want(what, shown, keeps string) {
@@ -451,16 +455,41 @@ func TestBtListAcrossRestarts(t *testing.T) {
 	b.remove(padPath, false)
 	b.device(padPath, facts(false))
 	b.wantList("BlueZ was restarted", "Pad 60% 7200 s ago")
-	b.clock += btKeep
-	raw, _ := os.ReadFile(b.file)
-	late := &btTracker{file: b.file, now: b.now}
-	late.load()
-	if len(late.st.Devices) != 0 {
-		t.Errorf("kept for ever: %s", raw)
-	}
 	b.remove(padPath, true)
-	if raw, _ = os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
+	if raw, _ := os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
 		t.Errorf("unpaired, but still in the file: %s", raw)
+	}
+}
+
+func TestBtForgetsAfterALongTime(t *testing.T) {
+	b := newBtTest(t)
+	b.connect()
+	b.level(60)
+	b.clock += btKeep + 1
+	b.setCall(false) // anything that happens
+	b.wantList("connected all the time", "Pad 60%")
+	b.disconnect()
+	b.wantList("just away", "Pad 60% 0 s ago")
+	b.clock += btKeep + 1
+	b.wantList("away too long", "")
+	b.setCall(false)
+	if raw, _ := os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
+		t.Errorf("still in the file: %s", raw)
+	}
+}
+
+// A low energy device can pair with a passing address and tell its real one after.
+func TestBtAddressChanges(t *testing.T) {
+	b := newBtTest(t)
+	b.connect()
+	b.level(20)
+	b.u.shown()
+	real := "00:00:5E:00:53:99"
+	b.device(padPath, btFacts{addr: &real})
+	b.disconnect2(real)
+	b.wantList("under the new address", "Pad 20% 0 s ago")
+	if len(b.st.Devices) != 1 || b.st.Devices[real] == nil || b.st.Devices[real].Warned != 20 {
+		t.Errorf("%v", b.st.Devices)
 	}
 }
 

@@ -160,7 +160,7 @@ func newBtTracker(file string) *btTracker {
 	return t
 }
 
-// load reads what was kept, without devices not seen for a long time.
+// load reads what was kept.
 func (t *btTracker) load() {
 	if err := readJSONFile(t.file, &t.st); err != nil {
 		t.st = btState{}
@@ -169,8 +169,25 @@ func (t *btTracker) load() {
 		t.st.Devices = map[string]*btRecord{}
 	}
 	for a, r := range t.st.Devices {
-		if r == nil || t.now()-r.Seen > btKeep {
+		if r == nil {
 			delete(t.st.Devices, a)
+		} else if r.Seen == 0 {
+			r.Seen = t.now()
+		}
+	}
+	t.prune()
+}
+
+// prune forgets devices that were away for a long time.
+func (t *btTracker) prune() {
+	here := map[string]bool{}
+	for _, d := range t.devs {
+		here[d.addr] = here[d.addr] || d.connected
+	}
+	for a, r := range t.st.Devices {
+		if !here[a] && t.now()-r.Seen > btKeep {
+			delete(t.st.Devices, a)
+			t.dirty = true
 		}
 	}
 }
@@ -206,11 +223,12 @@ func (t *btTracker) do(f func()) {
 }
 
 func (t *btTracker) save() {
+	t.prune()
 	if !t.dirty {
 		return
 	}
 	for a, r := range t.st.Devices {
-		if *r == (btRecord{}) {
+		if r.Levels == nil && r.Warned == 0 && !r.Open {
 			delete(t.st.Devices, a)
 		}
 	}
@@ -224,7 +242,7 @@ func (t *btTracker) save() {
 func (t *btTracker) record(d *btDevice) *btRecord {
 	r := t.st.Devices[d.addr]
 	if r == nil {
-		r = &btRecord{}
+		r = &btRecord{Seen: t.now()}
 		t.st.Devices[d.addr] = r
 	}
 	return r
@@ -276,6 +294,15 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 		}
 		d = &btDevice{addr: *f.addr}
 		t.devs[path] = d
+	}
+	if f.addr != nil && *f.addr != d.addr {
+		// pairing told the real address of a device that used a passing one
+		if r := t.st.Devices[d.addr]; r != nil {
+			t.st.Devices[*f.addr] = r
+			delete(t.st.Devices, d.addr)
+			t.dirty = true
+		}
+		d.addr = *f.addr
 	}
 	if f.name != nil {
 		d.name = cleanName(*f.name)
@@ -383,6 +410,9 @@ func (t *btTracker) reply() btReply {
 			continue
 		}
 		ago := t.now() - r.Seen
+		if ago > btKeep {
+			continue
+		}
 		if ago < 0 { // the clock was changed
 			ago = 0
 		}

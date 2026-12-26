@@ -146,7 +146,7 @@ func (a api) BatteryHealth() (string, *dbus.Error) {
 
 // BluetoothBattery lists the Bluetooth devices with their battery level.
 func (a api) BluetoothBattery() (string, *dbus.Error) {
-	return toJSON(a.h.bt.reply()), nil
+	return a.bluetooth("BluetoothBattery", func() interface{} { return a.h.bt.reply() })
 }
 
 // BluetoothNotices is the switch for the notices about Bluetooth devices.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"path"
@@ -129,14 +130,17 @@ func btSignal(c *dbus.Conn, t *btTracker, sig *dbus.Signal) {
 
 // btUnpaired tells whether a device BlueZ just took away was removed by the
 // user. When BlueZ stops or loses its adapter all devices go too, but then
-// the adapter is gone with them.
+// the adapter is gone with them, or both are back already.
 func btUnpaired(c *dbus.Conn, dev dbus.ObjectPath) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	adapter := dbus.ObjectPath(path.Dir(string(dev)))
-	var addr dbus.Variant
-	return c.Object(bluezName, adapter).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get",
-		dbus.FlagNoAutoStart, "org.bluez.Adapter1", "Address").Store(&addr) == nil
+	address := func(path dbus.ObjectPath, iface string) error {
+		return c.Object(bluezName, path).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get",
+			dbus.FlagNoAutoStart, iface, "Address").Err
+	}
+	var refused dbus.Error // an answer, not a time-out
+	return errors.As(address(dev, bluezDevice), &refused) &&
+		address(dbus.ObjectPath(path.Dir(string(dev))), "org.bluez.Adapter1") == nil
 }
 
 // btObjectSignal takes in the signals of BlueZ's objects; unpaired is asked
