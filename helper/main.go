@@ -303,7 +303,7 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 // ---------- buses ----------
 
 func (h *helper) connectSession() error {
-	c, err := dbus.Connect(sessionAddr)
+	c, err := dbus.Connect(sessionAddr, dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
 	if err != nil {
 		return err
 	}
@@ -330,42 +330,6 @@ func (h *helper) connectSession() error {
 		h.mu.Unlock()
 	}()
 	log.Printf("session bus connected")
-	return nil
-}
-
-// watchScreen follows mce's display state; "dimmed" counts as on.
-func (h *helper) watchScreen() error {
-	var st string
-	err := h.sys.Object("com.nokia.mce", "/com/nokia/mce/request").
-		Call("com.nokia.mce.request.get_display_status", 0).Store(&st)
-	if err != nil {
-		log.Printf("display status: %v (assuming on)", err)
-		st = "on"
-	}
-	h.mu.Lock()
-	now := time.Now().Unix()
-	h.bat.screen.set(st != "off", now)
-	h.mu.Unlock()
-	h.screenEdge(st != "off", now)
-	if err := h.sys.AddMatchSignal(dbus.WithMatchInterface("com.nokia.mce.signal"),
-		dbus.WithMatchMember("display_status_ind")); err != nil {
-		return err
-	}
-	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
-	go func() {
-		for sig := range ch {
-			if sig.Name != "com.nokia.mce.signal.display_status_ind" || len(sig.Body) == 0 {
-				continue
-			}
-			v, _ := sig.Body[0].(string)
-			h.mu.Lock()
-			now := time.Now().Unix()
-			h.bat.screen.set(v != "off", now)
-			h.mu.Unlock()
-			h.screenEdge(v != "off", now)
-		}
-	}()
 	return nil
 }
 
@@ -426,7 +390,7 @@ func main() {
 	go watchBluetooth(h.bt)
 
 	var err error
-	h.sys, err = dbus.ConnectSystemBus()
+	h.sys, err = dbus.ConnectSystemBus(dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
 	if err != nil {
 		log.Fatalf("system bus: %v", err)
 	}

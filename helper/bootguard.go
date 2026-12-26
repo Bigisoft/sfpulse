@@ -299,11 +299,19 @@ func bootGuardMain(args []string) {
 	runBootGuard("hook", instance, st.Disabled, asleep)
 }
 
+const systemdName = "org.freedesktop.systemd1"
+
 // watchAppSupport starts the guard when the App Support unit begins to
 // start. It costs nothing while idle: the match is for this one unit, so the
 // helper is only woken when App Support changes state.
 func (h *helper) watchAppSupport() error {
-	const sd = "org.freedesktop.systemd1"
+	const sd = systemdName
+	ch := make(chan *dbus.Signal, 16)
+	h.sys.Signal(ch)
+	o := owners{}
+	if err := o.watch(h.sys, sd); err != nil {
+		return err
+	}
 	unit := "appsupport@" + userName + ".service"
 	mgr := h.sys.Object(sd, "/org/freedesktop/systemd1")
 	var path dbus.ObjectPath
@@ -342,15 +350,19 @@ func (h *helper) watchAppSupport() error {
 			runBootGuard("systemd", userName, h.boot.remembered(), h.sleep.packages())
 		}()
 	}
-	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
 	was := starting()
 	if was {
 		fire() // the helper came up while App Support is starting
 	}
 	go func() {
 		for sig := range ch {
-			if sig.Path != path || sig.Name != "org.freedesktop.DBus.Properties.PropertiesChanged" {
+			news, restarted := unitSignal(o, sig, path)
+			if restarted { // it knows nothing of who had asked for signals
+				if err := mgr.Call(sd+".Manager.Subscribe", 0).Err; err != nil {
+					log.Printf("App Support signals: %v", err)
+				}
+			}
+			if !news {
 				continue
 			}
 			now := starting()
@@ -361,4 +373,14 @@ func (h *helper) watchAppSupport() error {
 		}
 	}()
 	return nil
+}
+
+// unitSignal tells whether systemd itself (owners.go) has news about the unit,
+// and whether it is a systemd that just came back. What the news are is asked.
+func unitSignal(o owners, sig *dbus.Signal, unit dbus.ObjectPath) (news, restarted bool) {
+	if _, now, ok := o.changed(sig); ok {
+		return now != "", now != ""
+	}
+	return o.sent(sig, systemdName) && sig.Path == unit &&
+		sig.Name == "org.freedesktop.DBus.Properties.PropertiesChanged", false
 }

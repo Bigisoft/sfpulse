@@ -15,12 +15,14 @@ import (
 // connected, and the level in their org.bluez.Battery1, whoever provides it
 // (BlueZ itself for low energy devices, a battery provider for headsets).
 // Only signals are followed; nothing is asked again and no device is spoken
-// to. mce tells about calls.
+// to. mce tells about calls. Only signals of BlueZ and mce themselves count
+// (owners.go).
 
 const (
 	bluezName   = "org.bluez"
 	bluezDevice = "org.bluez.Device1"
 	bluezLevel  = "org.bluez.Battery1"
+	mceName     = "com.nokia.mce"
 	mceSignal   = "com.nokia.mce.signal"
 )
 
@@ -52,28 +54,32 @@ func followBluetooth(t *btTracker) (err error) {
 	defer c.Close()
 	ch := make(chan *dbus.Signal, 32)
 	c.Signal(ch)
+	o := owners{}
+	for _, name := range []string{bluezName, mceName} {
+		if err := o.watch(c, name); err != nil {
+			return err
+		}
+	}
 	props := "org.freedesktop.DBus.Properties"
 	objects := "org.freedesktop.DBus.ObjectManager"
 	for _, m := range [][]dbus.MatchOption{
 		{dbus.WithMatchSender(bluezName), dbus.WithMatchInterface(objects)},
 		{dbus.WithMatchSender(bluezName), dbus.WithMatchInterface(props), dbus.WithMatchArg(0, bluezDevice)},
 		{dbus.WithMatchSender(bluezName), dbus.WithMatchInterface(props), dbus.WithMatchArg(0, bluezLevel)},
-		{dbus.WithMatchSender("org.freedesktop.DBus"), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, bluezName)},
-		{dbus.WithMatchInterface(mceSignal), dbus.WithMatchMember("sig_call_state_ind")},
+		{dbus.WithMatchSender(mceName), dbus.WithMatchInterface(mceSignal), dbus.WithMatchMember("sig_call_state_ind")},
 	} {
 		if err := c.AddMatchSignal(m...); err != nil {
 			return err
 		}
 	}
 	// after the matches: what changes from here on arrives as a signal
-	var state, kind string
-	if err := c.Object("com.nokia.mce", "/com/nokia/mce/request").
-		Call("com.nokia.mce.request.get_call_state", 0).Store(&state, &kind); err != nil {
-		log.Printf("bluetooth: call state: %v (assuming no call)", err)
-		state = "none"
+	from := btSource{
+		calling:  func() bool { return btCalling(c) },
+		snapshot: func() { btSnapshot(c, t) },
+		unpaired: func(dev dbus.ObjectPath) bool { return btUnpaired(c, dev) },
 	}
-	t.setCall(state != "none")
-	btSnapshot(c, t)
+	t.setCall(from.calling())
+	from.snapshot()
 	for {
 		select {
 		case <-c.Context().Done():
@@ -81,10 +87,30 @@ func followBluetooth(t *btTracker) (err error) {
 			return fmt.Errorf("the system bus closed the connection")
 		case sig := <-ch:
 			if sig != nil {
-				btSignal(c, t, sig)
+				btSignal(t, o, sig, from)
 			}
 		}
 	}
+}
+
+// btSource asks mce and BlueZ themselves.
+type btSource struct {
+	calling  func() bool
+	snapshot func()
+	unpaired func(dbus.ObjectPath) bool
+}
+
+// btCalling: without an answer no call is assumed.
+func btCalling(c *dbus.Conn) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var state, kind string
+	if err := c.Object(mceName, "/com/nokia/mce/request").
+		CallWithContext(ctx, "com.nokia.mce.request.get_call_state", 0).Store(&state, &kind); err != nil {
+		log.Printf("bluetooth: call state: %v (assuming no call)", err)
+		return false
+	}
+	return state != "none"
 }
 
 // btSnapshot reads all devices at once; BlueZ not running means none.
@@ -106,25 +132,30 @@ func btSnapshot(c *dbus.Conn, t *btTracker) {
 	t.snapshot(devs, levels)
 }
 
-func btSignal(c *dbus.Conn, t *btTracker, sig *dbus.Signal) {
+// btSignal takes in one signal, from whomever it is.
+func btSignal(t *btTracker, o owners, sig *dbus.Signal, from btSource) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("bluetooth: %s: panic: %v", sig.Name, r)
 		}
 	}()
-	switch sig.Name {
-	case "org.freedesktop.DBus.NameOwnerChanged":
-		var name, before, now string
-		if dbus.Store(sig.Body, &name, &before, &now) == nil && name == bluezName {
-			btSnapshot(c, t)
+	if name, now, ok := o.changed(sig); ok {
+		switch name {
+		case bluezName:
+			from.snapshot()
+		case mceName:
+			t.setCall(now != "" && from.calling())
 		}
-	case mceSignal + ".sig_call_state_ind":
+		return
+	}
+	switch {
+	case o.sent(sig, bluezName):
+		btObjectSignal(t, sig, from.unpaired)
+	case o.sent(sig, mceName) && sig.Name == mceSignal+".sig_call_state_ind":
 		var state, kind string
 		if dbus.Store(sig.Body, &state, &kind) == nil {
 			t.setCall(state != "none")
 		}
-	default:
-		btObjectSignal(t, sig, func(path dbus.ObjectPath) bool { return btUnpaired(c, path) })
 	}
 }
 
@@ -143,7 +174,8 @@ func btUnpaired(c *dbus.Conn, dev dbus.ObjectPath) bool {
 		address(dbus.ObjectPath(path.Dir(string(dev))), "org.bluez.Adapter1") == nil
 }
 
-// btObjectSignal takes in the signals of BlueZ's objects; unpaired is asked
+// btObjectSignal takes in the signals of BlueZ's objects, once it is known that
+// they are from BlueZ; unpaired is asked
 // about a device that is gone and of which something is remembered.
 func btObjectSignal(t *btTracker, sig *dbus.Signal, unpaired func(dbus.ObjectPath) bool) {
 	switch sig.Name {

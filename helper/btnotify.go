@@ -211,14 +211,15 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 	ch := make(chan *dbus.Signal, 32)
 	c.Signal(ch)
 	defer c.RemoveSignal(ch)
-	for _, m := range [][]dbus.MatchOption{
-		{dbus.WithMatchInterface(notifyName), dbus.WithMatchMember("NotificationClosed")},
-		{dbus.WithMatchSender("org.freedesktop.DBus"), dbus.WithMatchMember("NameOwnerChanged"), dbus.WithMatchArg(0, notifyName)},
-	} {
-		if err := c.AddMatchSignal(m...); err != nil {
-			log.Printf("bluetooth: notices: %v", err)
-			return
-		}
+	o := owners{}
+	err := o.watch(c, notifyName)
+	if err == nil {
+		err = c.AddMatchSignal(dbus.WithMatchSender(notifyName), dbus.WithMatchInterface(notifyName),
+			dbus.WithMatchMember("NotificationClosed"))
+	}
+	if err != nil {
+		log.Printf("bluetooth: notices: %v", err)
+		return
 	}
 	wait := noticeRetry
 	var failedAt time.Time
@@ -272,20 +273,29 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 			if sig == nil {
 				continue
 			}
-			switch sig.Name {
-			case notifyName + ".NotificationClosed":
-				var id, reason uint32
-				if dbus.Store(sig.Body, &id, &reason) == nil {
-					t.dismissed(id)
-					remind.dismissed(id)
-				}
-			case "org.freedesktop.DBus.NameOwnerChanged":
-				var name, before, now string
-				if dbus.Store(sig.Body, &name, &before, &now) == nil && name == notifyName {
-					wait = noticeRetry
-					up()
-				}
+			id, closed, restarted := noticeSignal(o, sig)
+			if closed {
+				t.dismissed(id)
+				remind.dismissed(id)
+			}
+			if restarted {
+				wait = noticeRetry
+				up()
 			}
 		}
 	}
+}
+
+// noticeSignal reads a signal of the home screen itself (owners.go): a notice
+// that is closed, or that another home screen, or none, is there now.
+func noticeSignal(o owners, sig *dbus.Signal) (id uint32, closed, restarted bool) {
+	if _, _, ok := o.changed(sig); ok {
+		return 0, false, true
+	}
+	var reason uint32
+	if !o.sent(sig, notifyName) || sig.Name != notifyName+".NotificationClosed" ||
+		dbus.Store(sig.Body, &id, &reason) != nil {
+		return 0, false, false
+	}
+	return id, true, false
 }

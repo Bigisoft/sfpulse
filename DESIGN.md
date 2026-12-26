@@ -320,6 +320,8 @@ Not in the skeleton (standard Silica, described above, not run on the phone): Ne
 
 Session bus, service `org.sfpulse`, path `/org/sfpulse`, interface `org.sfpulse`. Every method returns one JSON string. Every reply has `ok` (bool) and, when `ok` is false, `error` (short human text).
 
+Any program of the user that reaches the session bus can call these methods. So each one checks its arguments itself and refuses what the app would not offer: system parts, core services and protected apps stay untouched whoever asks. New methods follow the same rule. For signals the helper listens to, only the present owner of the service counts (`helper/owners.go`), and what a restarted service has to say is asked anew.
+
 Conventions that matter for the UI:
 
 - **Ids**: `a:<android package>`, `s:<sailfish executable or desktop name>`, `sys:<process>`, plus the fixed ids `screen`, `standby`, `system`. Services: `<scope>:<unit>` with scope `system` or `user`. The same id is used across all methods, so Battery, Apps, Network and Detail can be cross-linked.
