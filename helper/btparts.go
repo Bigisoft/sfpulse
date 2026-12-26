@@ -269,9 +269,16 @@ func (t *btTracker) visitDue(d *btDevice) bool {
 	if d.since > now { // the clock was set back
 		d.since = now
 	}
-	if r := t.st.Devices[d.addr]; r != nil && r.Reader != nil && r.Reader.Pause-now > partsPause {
-		r.Reader.Pause = now + partsPause
-		t.dirty = true
+	if r := t.st.Devices[d.addr]; r != nil && r.Reader != nil {
+		v := r.Reader
+		if v.Last > now {
+			v.Last = now
+			t.dirty = true
+		}
+		if v.Pause-now > partsPause {
+			v.Pause = now + partsPause
+			t.dirty = true
+		}
 	}
 	if !d.connected || !d.paired || now-d.since < partsSettle {
 		return false
@@ -281,10 +288,6 @@ func (t *btTracker) visitDue(d *btDevice) bool {
 		return true
 	}
 	v := r.Reader
-	if v.Last > now {
-		v.Last = now
-		t.dirty = true
-	}
 	wait := int64(partsRetry)
 	if v.OK && v.Last > d.since {
 		wait = partsEvery

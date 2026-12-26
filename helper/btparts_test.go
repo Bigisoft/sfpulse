@@ -532,7 +532,7 @@ func TestPartsPauseWithTheClockSetBack(t *testing.T) {
 	p.clock -= 10 * 86400
 	p.pass(100)
 	if p.pass(90000) == "" {
-		t.Error("paused for more than a day")
+		t.Errorf("paused for more than a day: %+v, clock %d, quiet %d", p.reads(), p.clock, p.r.quiet)
 	}
 }
 
