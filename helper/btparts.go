@@ -308,21 +308,26 @@ func (t *btTracker) startVisit(g partsTarget, halt context.CancelCauseFunc) (ok 
 			r.Reader = &btReads{}
 		}
 		r.Reader.Last, r.Reader.OK, r.Seen = t.now(), false, t.now()
-		t.dirty, t.halt, ok = true, halt, true
+		t.dirty, ok = true, true
+		t.halt.Store(&halt)
 	})
+	if ok && t.calling() { // it came just now
+		t.interrupt(errSound)
+	}
 	return ok
 }
 
+// interrupt ends the visit under way. It never waits, so it needs no lock.
 func (t *btTracker) interrupt(why error) {
-	if t.halt != nil {
-		t.halt(why)
+	if halt := t.halt.Load(); halt != nil {
+		(*halt)(why)
 	}
 }
 
 // endVisit notes how it went. A visit that was ended from here is no failure.
 func (t *btTracker) endVisit(g partsTarget, err error) {
 	t.do(func() {
-		t.halt = nil
+		t.halt.Store(nil)
 		r := t.st.Devices[g.addr]
 		if r == nil || r.Reader == nil { // the pairing was removed or the switch used
 			return
@@ -416,12 +421,6 @@ func (t *btTracker) cutOff() {
 		t.failed(r.Reader)
 		t.dirty = true
 	}
-}
-
-func (t *btTracker) callOn() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.inCall
 }
 
 // ---------- the visit ----------
@@ -527,7 +526,7 @@ func (r *partsReader) step() {
 		return
 	}
 	err := errSound
-	if !r.t.callOn() {
+	if !r.t.calling() {
 		err = r.silent(r.ctx)
 	}
 	if unknown := err != nil && !errors.Is(err, errSound); unknown != r.mute && r.ctx.Err() == nil {
@@ -963,7 +962,7 @@ func (r *partsReader) guard(l partsLink, g partsTarget, before int, stayed bool)
 			return false, true // Bluetooth was turned off
 		}
 		connected = isTrue(objs[dbus.ObjectPath(g.path)][bluezDevice], "Connected") && r.t.sameConnection(g)
-		return !connected || before > 0 && !r.t.callOn() && soundChannels(objs, g.path) == 0, false
+		return !connected || before > 0 && !r.t.calling() && soundChannels(objs, g.path) == 0, false
 	}
 	// timers stand still while the phone sleeps, the clock does not
 	from, limit := r.t.now(), int64(r.limits.guard/time.Second)

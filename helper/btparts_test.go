@@ -778,3 +778,51 @@ func TestPartsBluetoothOffIsNoLoss(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// The lock is held while the home screen takes a notice, for seconds at times.
+func TestPartsCallDoesNotWaitForTheHomeScreen(t *testing.T) {
+	p := newPartsTest(t)
+	ctx, halt := context.WithCancelCause(context.Background())
+	p.startVisit(partsTarget{path: padPath, addr: padAddr, turn: p.devs[padPath].turn}, halt)
+	p.mu.Lock()
+	done := make(chan struct{})
+	go func() { p.setCall(true); close(done) }()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("the visit goes on")
+	}
+	p.mu.Unlock()
+	<-done
+}
+
+// A file of the version before, without anything about left and right.
+func TestPartsKeepWhatTheVersionBeforeSaved(t *testing.T) {
+	p := newPartsTest(t)
+	file := filepath.Join(t.TempDir(), "bluetooth.json")
+	old := map[string]interface{}{"noticesOff": true, "devices": map[string]interface{}{
+		padAddr: map[string]interface{}{"warned": 20, "levels": map[string]int{"level": 15}, "seen": p.clock - 60}}}
+	if err := writeJSONAtomic(file, old); err != nil {
+		t.Fatal(err)
+	}
+	p.restart(file, map[string]btFacts{padPath: facts(false)}, nil)
+	p.wantList("the last level", "Pad 15% 60 s ago")
+	if p.noticesOn() || p.leftRightOn() || p.st.Devices[padAddr].Warned != 20 {
+		t.Errorf("%+v", p.st)
+	}
+}
+
+// The Bluetooth levels, the drain warnings and the reminder share the home
+// screen: each clears and changes only what is its own.
+func TestNoticesKeepApart(t *testing.T) {
+	owners := []string{notifyOwner, noteOwner, remindOwner}
+	var list []listedNotice
+	for i, o := range owners {
+		list = append(list, listedNotice{ID: uint32(i + 1), Hints: map[string]dbus.Variant{"x-nemo-owner": v(o)}})
+	}
+	for i, o := range owners {
+		if got := ownNotices(list, o); !reflect.DeepEqual(got, []uint32{uint32(i + 1)}) {
+			t.Errorf("%s: %v", o, got)
+		}
+	}
+}

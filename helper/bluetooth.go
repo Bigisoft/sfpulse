@@ -179,9 +179,9 @@ type btTracker struct {
 	call   atomic.Bool // inCall for others: mu can be held while the home screen answers
 	st     btState
 	dirty  bool
-	devs   map[string]*btDevice    // by object path
-	hidden map[string]bool         // object paths that are only the reader's own link
-	halt   context.CancelCauseFunc // ends the visit under way, nil without one
+	devs   map[string]*btDevice                    // by object path
+	hidden map[string]bool                         // object paths that are only the reader's own link
+	halt   atomic.Pointer[context.CancelCauseFunc] // ends the visit under way, nil without one
 	turns  int
 }
 
@@ -529,11 +529,11 @@ func (t *btTracker) drop(path string) {
 
 func (t *btTracker) setCall(on bool) {
 	t.call.Store(on)
+	if on {
+		t.interrupt(errSound) // must not wait for the home screen either
+	}
 	t.do(func() {
 		t.inCall = on
-		if on {
-			t.interrupt(errSound)
-		}
 		t.checkAll()
 	})
 }
