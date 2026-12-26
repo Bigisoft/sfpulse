@@ -112,6 +112,7 @@ Page {
                 color: Theme.secondaryColor
                 text: qsTr("A phone that sleeps most of the time with the screen off uses little in standby. A low share means something kept waking it: an app, the network or a timer.")
             }
+            WokenList { rows: page.appId === "standby" && app.battery && app.battery.wokenBy ? app.battery.wokenBy : [] }
 
             SectionHeader { text: qsTr("Since the last full charge"); visible: !page.special }
 

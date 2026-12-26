@@ -36,6 +36,7 @@ ApplicationWindow {
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
     property var btDevices: []           // Bluetooth devices with a battery level, last BluetoothBattery() reply
+    property var night: null             // last good Night() reply
     property var appsInfo: null          // last Apps() reply without the list
     property alias appsSort: settings.appsSort
     property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
@@ -157,8 +158,10 @@ ApplicationWindow {
                 syncModel(consumersModel, r.consumers, "id")
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
-        if (Qt.application.active)   // the cover does not show them
+        if (Qt.application.active) {   // the cover does not show them
             call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : [] }, function () { btDevices = [] })
+            refreshNight()
+        }
         if (showPrev)
             refreshPrevious()
     }
@@ -213,6 +216,21 @@ ApplicationWindow {
     }
     function openSettings() {
         pageStack.push(Qt.resolvedUrl("SettingsPage.qml"), { updateChecks: updateChecks })
+    }
+    function refreshNight() {
+        call("Night", [], function (r) { night = r.ok ? r : null }, function () { night = null })
+    }
+    function openNight() {
+        pageStack.push(Qt.resolvedUrl("NightPage.qml"))
+    }
+    function timeText(t) {
+        return Qt.formatTime(new Date(t * 1000), "hh:mm")
+    }
+    // what a night cost, in words
+    function nightLoss(n) {
+        return n.charged ? qsTr("On the charger")
+             : n.lost === 0 ? qsTr("Less than 1%")
+             : qsTr("%1% (%2% per hour)").arg(n.lost).arg(n.rate.toFixed(1))
     }
     function openSleeping() {
         pageStack.push(Qt.resolvedUrl("SleepingPage.qml"))
