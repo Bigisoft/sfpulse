@@ -403,6 +403,7 @@ func main() {
 		fmt.Printf("%d processes: first scan %v, then %v per scan\n", n, t1.Sub(t0), time.Since(t1)/10)
 		return
 	}
+	link := oldLink(btFile) // before the tracker drops it
 	h := &helper{
 		procs: newProcTable(ix),
 		cpu:   newCPUTracker(),
@@ -423,6 +424,9 @@ func main() {
 	h.remind = newReminder(h.sleep)
 	h.data = newDataWatch()
 	go h.sleep.loop()
+	if link != "" {
+		go endOldLinkLoop(link)
+	}
 	go watchBluetooth(h.bt)
 
 	var err error
