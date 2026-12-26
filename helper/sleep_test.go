@@ -57,6 +57,8 @@ func TestSleepScriptStopsAndRestricts(t *testing.T) {
 		"cmd appops set 'com.facebook.katana' RUN_ANY_IN_BACKGROUND ignore",
 		"cmd appops set 'com.facebook.katana' RUN_IN_BACKGROUND ignore",
 		"am set-standby-bucket 'com.facebook.katana' restricted",
+		"cmd deviceidle whitelist '=com.facebook.katana'",
+		"cmd deviceidle whitelist '-com.facebook.katana'",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("sleep script lacks %q:\n%s", want, s)
@@ -65,6 +67,9 @@ func TestSleepScriptStopsAndRestricts(t *testing.T) {
 	// the previous values must be read before they are changed
 	if strings.Index(s, "appops get") > strings.Index(s, "appops set") {
 		t.Errorf("appops are read after they are set")
+	}
+	if strings.Index(s, "whitelist '=") > strings.Index(s, "whitelist '-") {
+		t.Errorf("the allow list is read after it is changed")
 	}
 }
 
@@ -204,7 +209,9 @@ func TestCheckWakesAppTheUserOpened(t *testing.T) {
 	}
 	wake := f.scripts[len(f.scripts)-1]
 	for _, want := range []string{
-		"cmd appops set 'com.facebook.katana' RUN_ANY_IN_BACKGROUND default",
+		// "default" was saved for "no mode of its own"; Android would take it
+		// as a mode that is not allowed, so its own default is written
+		"cmd appops set 'com.facebook.katana' RUN_ANY_IN_BACKGROUND allow",
 		"cmd appops set 'com.facebook.katana' RUN_IN_BACKGROUND allow",
 		"am set-standby-bucket 'com.facebook.katana' active",
 	} {
