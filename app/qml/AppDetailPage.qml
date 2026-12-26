@@ -7,6 +7,9 @@ Page {
     property string appId
     property var d: null
     property bool bootOn: false
+    // asleep or awake again since the last look: the battery setting changed with it
+    readonly property bool asleep: !!d && d.asleep
+    onAsleepChanged: backgroundUse.load()
     readonly property bool special: appId === "screen" || appId === "standby"
     readonly property bool mono: !d || d.icon.length === 0 || d.icon.indexOf("icon-m-") === 0
 
@@ -210,6 +213,13 @@ Page {
                 }
             }
 
+            // Android's own setting; hides itself for parts of Android
+            BackgroundUse {
+                id: backgroundUse
+                visible: !!page.d && page.d.kind === "android" && !hidden
+                packageName: page.appId.indexOf("a:") === 0 ? page.appId.substring(2) : ""
+            }
+
             Item { width: 1; height: Theme.paddingLarge; visible: !page.special }
 
             Button {
@@ -256,7 +266,12 @@ Page {
                 preferredWidth: Theme.buttonWidthMedium
                 visible: !!page.d && page.d.asleep
                 text: qsTr("Wake")
-                onClicked: app.wakeApp(page.appId, function (ok) { if (ok) page.load() })
+                onClicked: app.wakeApp(page.appId, function (ok) {
+                    if (ok) {
+                        page.load()
+                        backgroundUse.load()
+                    }
+                })
             }
             Label {
                 anchors.horizontalCenter: parent.horizontalCenter

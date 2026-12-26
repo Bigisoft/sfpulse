@@ -169,6 +169,13 @@ until /system/bin/cmd package path android >/dev/null 2>&1; do
   if [ $n -ge 2400 ]; then exit 0; fi
   /system/bin/sleep 0.1
 done
+# the battery allow list comes up a little later than the package manager
+n=0
+until /system/bin/cmd deviceidle whitelist >/dev/null 2>&1; do
+  n=$((n+1))
+  if [ $n -ge 600 ]; then break; fi
+  /system/bin/sleep 0.1
+done
 `)
 	for _, c := range comps {
 		// compRe allows no quote characters, so single quotes are safe
@@ -179,6 +186,7 @@ done
 SFPULSE_EOF
 )
     case "$out" in
+      *SFPULSE-NOT-RESTORED*) ;; # try again, at the latest at the next start
       *"SFPULSE restored"*) rm -f '` + restoreHook + `'; exit 0 ;;
     esac
     n=$((n+1))

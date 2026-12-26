@@ -23,13 +23,17 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: helper/go.mod
-      - run: sudo apt-get update && sudo apt-get install -y rpm
+      - run: sudo apt-get update && sudo apt-get install -y rpm busybox
       - name: Test the helper
         run: |
           cd helper
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
           go test ./...
+          set -o pipefail
+          # the phone's shell tools are BusyBox: the scripts once more with those
+          mkdir "$RUNNER_TEMP/busybox" && busybox --install -s "$RUNNER_TEMP/busybox"
+          PATH="$RUNNER_TEMP/busybox:$PATH" "$(command -v go)" test -count=1 -v -run 'SettingsPage|Background|Asleep|Sleep|Wake|Removal' . | grep -E '^(---|ok|FAIL|PASS)'
       - name: Build the helper
         run: |
           mkdir -p src/qml
@@ -37,7 +41,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfpulse .
       - name: Collect files
         run: |
-          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
+          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh helper/sfpulse-settings-page.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
@@ -46,6 +50,12 @@ jobs:
             --define "_topdir $PWD/rpmbuild" --define "_sourcedir $PWD/src" \
             --define "ver $VER" rpm/sfpulse.spec
           rpm -qpil rpmbuild/RPMS/aarch64/*.rpm
+      - name: Install, update and remove the RPM
+        run: |
+          rpmbuild -bb --quiet --target aarch64 \
+            --define "_topdir $RUNNER_TEMP/newer" --define "_sourcedir $PWD/src" \
+            --define "ver 9999" rpm/sfpulse.spec
+          sudo sh rpm/test-package.sh rpmbuild/RPMS/aarch64/*.rpm "$RUNNER_TEMP"/newer/RPMS/aarch64/*.rpm
       - name: Checksums
         run: |
           cd rpmbuild/RPMS/aarch64

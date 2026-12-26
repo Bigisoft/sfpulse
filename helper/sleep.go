@@ -22,7 +22,9 @@ import (
 //     app's RUN_ANY_IN_BACKGROUND and RUN_IN_BACKGROUND app ops and its
 //     standby bucket, then force-stops it, sets both app ops to "ignore"
 //     (Android's own "background restricted": no jobs, alarms or background
-//     services) and asks for the "restricted" standby bucket. App Support
+//     services), takes it off Android's battery allow list (an app on it may
+//     run jobs and alarms whatever its app ops say) and asks for the
+//     "restricted" standby bucket. App Support
 //     exempts every app from standby (bucket 5), and Android does not move
 //     an exempted app, so the bucket is best effort and only restored when
 //     the move stuck. The previous values are kept in android-sleep.json,
@@ -43,12 +45,16 @@ import (
 //     app says so. It still wakes when the user opens it (checked every
 //     sleepGaveUpEvery rounds) and stopping it in Pulse again starts over;
 //   - wake: an app with an activity was opened by the user. Its saved app ops
-//     and bucket are restored and it is dropped from the list; from then on it
-//     behaves normally until it is stopped in Pulse again;
+//     and bucket are restored, it goes back on the allow list when it was on
+//     it, and it is dropped from the list; from then on it behaves normally
+//     until it is stopped in Pulse again. When its app op is no longer
+//     "ignore" the user changed it on Android's battery page while it slept:
+//     then that newer choice stays (see also background.go);
 //   - Android restart: the boot guard (bootguard.go) sets the app ops again
 //     at each App Support start, before Android wakes the apps. Android
 //     itself keeps them and the stopped state across restarts; this is the
-//     belt to those braces.
+//     belt to those braces. An app changed on Android's battery page while it
+//     slept is left as chosen there.
 const (
 	sleepFile      = stateDir + "/android-sleep.json"
 	sleepInterval  = 10 * time.Second
@@ -76,6 +82,7 @@ type sleepEntry struct {
 	Ops       map[string]string `json:"ops"`       // app op -> mode before Pulse changed it
 	Bucket    int               `json:"bucket"`    // standby bucket before (0: unknown)
 	SetBucket bool              `json:"setBucket"` // Pulse moved it to restricted
+	Allow     bool              `json:"allow"`     // it was on Android's battery allow list
 
 	Restarts []int64 `json:"restarts,omitempty"` // when it was stopped again lately (unix time)
 	GaveUp   bool    `json:"gaveUp,omitempty"`   // Android keeps starting it: no longer stopped again
@@ -148,40 +155,74 @@ func (m *sleepMgr) saveLocked() {
 
 // ---------- scripts (package names are checked with pkgRe, which allows no quotes) ----------
 
+// sleepScript first reads what is there. An app whose settings cannot be read
+// is left alone (SFPULSE-UNREADABLE): Pulse could not give them back. The same
+// goes for one that could not be force-stopped.
 func sleepScript(pkgs []string) string {
 	var b strings.Builder
 	for _, p := range pkgs {
 		q := "'" + p + "'"
-		b.WriteString("echo 'SFPULSE-PKG " + p + "'\n")
+		b.WriteString("echo 'SFPULSE-PKG " + p + "'\nok=1\n")
 		for _, op := range sleepOps {
-			b.WriteString("echo 'SFPULSE-OP " + op + "'\n/system/bin/cmd appops get " + q + " " + op + " 2>&1\n")
+			b.WriteString("v=$(/system/bin/cmd appops get " + q + " " + op + " 2>&1)\n" +
+				"echo 'SFPULSE-OP " + op + "'\necho \"$v\"\n" +
+				"case \"$v\" in (*\"" + op + ": \"*|*\"No operations\"*) ;; (*) ok=0 ;; esac\n")
 		}
+		b.WriteString("v=$(/system/bin/cmd deviceidle whitelist '=" + p + "' 2>&1)\n" +
+			"echo SFPULSE-ALLOW\necho \"$v\"\ncase \"$v\" in (true|false) ;; (*) ok=0 ;; esac\n")
 		b.WriteString("echo SFPULSE-BUCKET\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
-		b.WriteString("/system/bin/am force-stop " + q + " && echo SFPULSE-STOPPED\n")
+		b.WriteString("if [ $ok = 0 ]; then echo SFPULSE-UNREADABLE\n")
+		b.WriteString("elif /system/bin/am force-stop " + q + "; then echo SFPULSE-STOPPED\n")
 		for _, op := range sleepOps {
 			b.WriteString("/system/bin/cmd appops set " + q + " " + op + " ignore && echo 'SFPULSE-SET " + op + "'\n")
 		}
-		b.WriteString("/system/bin/am set-standby-bucket " + q + " restricted >/dev/null 2>&1\n")
+		b.WriteString("/system/bin/cmd deviceidle whitelist '-" + p + "' >/dev/null 2>&1\n")
+		b.WriteString("/system/bin/am set-standby-bucket " + q + " restricted >/dev/null 2>&1\nfi\n")
 		b.WriteString("echo SFPULSE-BUCKETNOW\n/system/bin/am get-standby-bucket " + q + " 2>&1\n")
 		b.WriteString("echo SFPULSE-END\n")
 	}
 	return b.String()
 }
 
+// wakeMode is the app op mode a sleeping app gets back. "default" is what
+// parseAppopsMode saves when the app had no mode of its own; written to
+// Android it would be a mode of its own, which counts as restricted in the
+// background (no foreground services). So it is written as "allow", which is
+// Android's default for these app ops and what its battery page writes.
+func wakeMode(e *sleepEntry, op string) string {
+	if mode := e.Ops[op]; appopsModes[mode] && mode != "default" {
+		return mode
+	}
+	return "allow"
+}
+
+// wakeScript gives the saved settings back. SFPULSE-WOKE is only printed when
+// that worked, so a wake that Android did not take is tried again. Every
+// "case" pattern has its opening bracket because the script can also end up
+// inside $( ) (restoreHookScript).
 func wakeScript(pkg string, e *sleepEntry) string {
 	var b strings.Builder
 	q := "'" + pkg + "'"
-	for _, op := range sleepOps {
-		mode := e.Ops[op]
-		if !appopsModes[mode] {
-			mode = "default"
-		}
-		b.WriteString("/system/bin/cmd appops set " + q + " " + op + " " + mode + " >/dev/null 2>&1\n")
+	set := func(op string) string {
+		return "/system/bin/cmd appops set " + q + " " + op + " " + wakeMode(e, op) + " >/dev/null 2>&1 || ok=0\n"
 	}
+	b.WriteString("ok=1\ncase \"$(/system/bin/cmd appops get " + q + " " + opRunAny + " 2>&1)\" in\n")
+	b.WriteString("(*\"" + opRunAny + ": ignore\"*)\n" + set(opRunIn))
+	if e.Allow {
+		b.WriteString("/system/bin/cmd deviceidle whitelist '+" + pkg + "' >/dev/null 2>&1 || ok=0\n")
+	}
+	// last, so that a wake that failed half way still counts as asleep
+	b.WriteString("[ $ok = 1 ] && { " + strings.TrimSuffix(set(opRunAny), "\n") + "; }\n;;\n")
+	// changed on Android's battery page while it slept: that choice stays. The
+	// page sets RUN_IN_BACKGROUND too, but only for old apps; the others ignore it.
+	b.WriteString("(*\"" + opRunAny + ": \"*|*\"No operations\"*)\n" +
+		"/system/bin/cmd appops set " + q + " " + opRunIn + " allow >/dev/null 2>&1 || ok=0\n;;\n")
+	b.WriteString("(*\"No UID for\"*|*\"Unknown package\"*) ;;\n") // no longer installed: nothing to restore
+	b.WriteString("(*) ok=0 ;;\nesac\n")
 	if name, ok := bucketByNum[e.Bucket]; e.SetBucket && ok {
 		b.WriteString("/system/bin/am set-standby-bucket " + q + " " + name + " >/dev/null 2>&1\n")
 	}
-	b.WriteString("echo 'SFPULSE-WOKE " + pkg + "'\n")
+	b.WriteString("if [ $ok = 1 ]; then echo 'SFPULSE-WOKE " + pkg + "'; else echo SFPULSE-NOT-RESTORED; fi\n")
 	return b.String()
 }
 
@@ -202,10 +243,11 @@ func sleepReapplyLines(pkgs []string) string {
 		if !pkgRe.MatchString(p) {
 			continue
 		}
+		b.WriteString("case \"$(/system/bin/cmd appops get '" + p + "' " + opRunAny + " 2>&1)\" in\n(*\"" + opRunAny + ": ignore\"*)\n")
 		for _, op := range sleepOps {
 			b.WriteString("/system/bin/cmd appops set '" + p + "' " + op + " ignore >/dev/null 2>&1\n")
 		}
-		b.WriteString("/system/bin/am set-standby-bucket '" + p + "' restricted >/dev/null 2>&1\n")
+		b.WriteString("/system/bin/am set-standby-bucket '" + p + "' restricted >/dev/null 2>&1\n;;\nesac\n")
 	}
 	return b.String()
 }
@@ -216,13 +258,15 @@ type sleepResult struct {
 	ops       map[string]string
 	bucket    int
 	bucketNow int
+	allow     bool // on the battery allow list, put there by the user
+	unread    bool // its settings could not be read, nothing was done
 	stopped   bool
 	opsSet    int
 }
 
 // parseAppopsMode reads the package mode of one app op from the output of
-// "cmd appops get <pkg> <op>". Anything unclear counts as "default", which is
-// the safe value to restore.
+// "cmd appops get <pkg> <op>". Anything unclear counts as "default", which
+// wakeMode restores as "allow".
 func parseAppopsMode(out, op string) string {
 	for _, l := range strings.Split(out, "\n") {
 		l = strings.TrimSpace(l)
@@ -261,6 +305,8 @@ func parseSleepOutput(out string) map[string]*sleepResult {
 		case strings.HasPrefix(section, "OP "):
 			op := section[3:]
 			cur.ops[op] = parseAppopsMode(body, op)
+		case section == "ALLOW":
+			cur.allow = strings.TrimSpace(body) == "true"
 		case section == "BUCKET":
 			cur.bucket = parseBucket(body)
 		case section == "BUCKETNOW":
@@ -282,10 +328,14 @@ func parseSleepOutput(out string) map[string]*sleepResult {
 		case cur == nil:
 		case strings.HasPrefix(t, "SFPULSE-OP "):
 			section = "OP " + t[len("SFPULSE-OP "):]
+		case t == "SFPULSE-ALLOW":
+			section = "ALLOW"
 		case t == "SFPULSE-BUCKET":
 			section = "BUCKET"
 		case t == "SFPULSE-BUCKETNOW":
 			section = "BUCKETNOW"
+		case t == "SFPULSE-UNREADABLE":
+			cur.unread = true
 		case t == "SFPULSE-STOPPED":
 			cur.stopped = true
 		case strings.HasPrefix(t, "SFPULSE-SET "):
@@ -324,11 +374,13 @@ func (m *sleepMgr) put(pkgs []string) error {
 	out, err := m.shell(sleepTimeout+time.Duration(len(pkgs))*5*time.Second, sleepScript(pkgs))
 	res := parseSleepOutput(out)
 	var failed []string
+	unread := false
 	m.mu.Lock()
 	for _, p := range pkgs {
 		r := res[p]
 		if r == nil || !r.stopped {
 			failed = append(failed, p)
+			unread = unread || r != nil && r.unread
 			continue
 		}
 		if r.opsSet < len(sleepOps) {
@@ -338,8 +390,15 @@ func (m *sleepMgr) put(pkgs []string) error {
 		if e := m.store.Asleep[p]; e != nil {
 			// stopped in Pulse again: try keeping it asleep from the start
 			e.GaveUp, e.Reason, e.Restarts = false, "", nil
+			if mode := r.ops[opRunAny]; mode != "" && mode != "ignore" {
+				// changed on Android's battery page while it slept
+				ops := map[string]string{opRunIn: mode, opRunAny: mode}
+				e.Ops, e.Allow = ops, r.allow
+			} else if r.allow {
+				e.Allow = true // it asked to be put on the allow list, or 1.6 left it there
+			}
 		} else {
-			m.store.Asleep[p] = &sleepEntry{Since: time.Now().Format(time.RFC3339), Ops: r.ops, Bucket: r.bucket,
+			m.store.Asleep[p] = &sleepEntry{Since: time.Now().Format(time.RFC3339), Ops: r.ops, Bucket: r.bucket, Allow: r.allow,
 				SetBucket: r.bucket != 0 && r.bucket != bucketRestricted && r.bucketNow == bucketRestricted}
 		}
 		delete(m.bgSeen, p)
@@ -350,6 +409,9 @@ func (m *sleepMgr) put(pkgs []string) error {
 	if len(failed) > 0 {
 		if err != nil && len(res) == 0 {
 			return errNoAndroid
+		}
+		if unread {
+			return fmt.Errorf("Android did not answer, not stopped: %s", strings.Join(failed, ", "))
 		}
 		return fmt.Errorf("could not stop %s: %s", strings.Join(failed, ", "), strings.TrimSpace(lastLine(out)))
 	}
@@ -378,7 +440,7 @@ func (m *sleepMgr) restoreLocked(pkg string) error {
 		if err != nil && strings.TrimSpace(out) == "" {
 			return errNoAndroid
 		}
-		return fmt.Errorf("restoring the background settings failed: %s", strings.TrimSpace(lastLine(out)))
+		return fmt.Errorf("Android did not take its background settings back, try again in a moment")
 	}
 	m.mu.Lock()
 	delete(m.store.Asleep, pkg)

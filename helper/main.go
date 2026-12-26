@@ -11,7 +11,9 @@
 //   - It answers the Pulse app on the user's session bus as org.sfpulse with
 //     JSON replies: Battery, PreviousBattery, History, Apps, Sleeping,
 //     Network, Services, Startup, Detail, and the actions StopApp, WakeApp,
-//     ServiceAction and SetStartup. A stopped Android
+//     ServiceAction and SetStartup. BackgroundUse and SetBackgroundUse read
+//     and change Android's own battery setting of one app (background.go);
+//     the system Settings page of an Android app uses them too. A stopped Android
 //     app is kept asleep until the user opens it again (sleep.go). Anything it reports
 //     as locked is refused here, whatever the app sends.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
@@ -105,6 +107,30 @@ func (a api) WakeApp(id string) (string, *dbus.Error) {
 		return errJSON(err.Error()), nil
 	}
 	return `{"ok":true}`, nil
+}
+
+// BackgroundUse is Android's battery setting of one app (background.go):
+// unrestricted, optimized or restricted.
+func (a api) BackgroundUse(id string) (string, *dbus.Error) {
+	return a.background("BackgroundUse", id, a.h.sleep.background)
+}
+
+// SetBackgroundUse changes that one setting and answers like BackgroundUse
+// with what Android reports afterwards.
+func (a api) SetBackgroundUse(id, choice string) (string, *dbus.Error) {
+	return a.background("SetBackgroundUse", id, func(pkg string) bgReply { return a.h.sleep.setBackground(pkg, choice) })
+}
+
+func (a api) background(name, id string, f func(pkg string) bgReply) (string, *dbus.Error) {
+	if !strings.HasPrefix(id, "a:") {
+		return toJSON(bgError("system", "unknown app")), nil
+	}
+	return a.guard(name, func() string {
+		a.h.procs.ix.refresh(false) // an app installed a moment ago counts too
+		a.h.mu.Unlock()             // Android may take a while; the sleep manager has its own locks
+		defer a.h.mu.Lock()
+		return toJSON(f(id[2:]))
+	})
 }
 
 // BatteryHealth does not take the helper lock: it only reads the gauge and

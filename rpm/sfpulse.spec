@@ -35,6 +35,8 @@ install -D -m 644 %{_sourcedir}/sfpulse.service %{buildroot}/usr/lib/systemd/sys
 # Android apps whose start at boot is off from starting
 install -D -m 755 %{_sourcedir}/sfpulse-boot-guard.sh \
     %{buildroot}/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
+# puts Background use on the system Settings page of an Android app
+install -D -m 755 %{_sourcedir}/sfpulse-settings-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-settings-page
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
@@ -76,7 +78,23 @@ if [ "$1" -eq 1 ]; then
     systemctl enable --now sfpulse >/dev/null 2>&1 || :
 fi
 
+# Background use on the Settings page of an Android app: after our own install
+# or update, and after every package that brings files under the Settings pages
+# (an update of that page puts the original back). A page that does not fit is
+# left alone. Nothing is restarted.
+%posttrans
+/usr/libexec/%{name}/sfpulse-settings-page apply >/dev/null 2>&1 || :
+
+%transfiletriggerin -- /usr/share/jolla-settings/pages
+/usr/libexec/%{name}/sfpulse-settings-page apply </dev/null >/dev/null 2>&1 || :
+
 %preun
+# taken out on every change of version, not only on removal: a version that
+# has the switch puts it back in its posttrans, one that has not (going back
+# to 1.6) leaves the original page
+if [ -x /usr/libexec/%{name}/sfpulse-settings-page ]; then
+    /usr/libexec/%{name}/sfpulse-settings-page restore >/dev/null 2>&1 || :
+fi
 if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
         systemctl-user stop %{name}-update.timer %{name}-update.service >/dev/null 2>&1 || :
@@ -108,6 +126,7 @@ fi
 %files
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
+/usr/libexec/%{name}/sfpulse-settings-page
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate
