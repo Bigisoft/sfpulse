@@ -383,9 +383,18 @@ func (t *btTracker) remembers(path string) bool {
 
 type btRow struct {
 	Name      string `json:"name"`
-	Text      string `json:"text"` // "80%" or "left 80%, right 75%, case 40%"
+	Text      string `json:"text"` // "80%"
 	Connected bool   `json:"connected"`
+	Low       int    `json:"low"` // the level, -1 when not known
 	Ago       int64  `json:"ago"` // seconds since the level was last true, 0 while connected
+}
+
+func newBtRow(name string, l btLevels) btRow {
+	row := btRow{Name: name, Text: l.text(), Low: -1}
+	if low, _, ok := l.lowest(); ok {
+		row.Low = low
+	}
+	return row
 }
 
 type btReply struct {
@@ -403,7 +412,9 @@ func (t *btTracker) reply() btReply {
 	for _, d := range t.devs {
 		if d.connected {
 			if text := d.levels.text(); text != "" {
-				here = append(here, btRow{Name: d.name, Text: text, Connected: true})
+				row := newBtRow(d.name, d.levels)
+				row.Connected = true
+				here = append(here, row)
 			}
 			continue
 		}
@@ -418,7 +429,9 @@ func (t *btTracker) reply() btReply {
 		if ago < 0 { // the clock was changed
 			ago = 0
 		}
-		away = append(away, btRow{Name: d.name, Text: r.Levels.text(), Ago: ago})
+		row := newBtRow(d.name, *r.Levels)
+		row.Ago = ago
+		away = append(away, row)
 	}
 	sort.Slice(here, func(i, j int) bool { return here[i].Name < here[j].Name })
 	sort.Slice(away, func(i, j int) bool {

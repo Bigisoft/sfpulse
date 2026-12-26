@@ -587,3 +587,12 @@ func TestOwnNotices(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestBtRowFigures(t *testing.T) {
+	if r := newBtRow("Box", btLevels{Level: pct(0)}); r.Low != 0 {
+		t.Errorf("empty: %+v", r)
+	}
+	if r := newBtRow("Pad", btLevels{}); r.Low != -1 {
+		t.Errorf("not known: %+v", r)
+	}
+}

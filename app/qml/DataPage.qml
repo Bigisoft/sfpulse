@@ -60,20 +60,14 @@ Page {
         delegate: ListItem {
             id: row
             contentHeight: Theme.itemSizeSmall
-            readonly property bool mono: model.icon.length === 0 || model.icon.indexOf("icon-m-") === 0
             onClicked: app.openDataApp(model.id)
-            Image {
+            AppIcon {
                 id: icon
                 x: Theme.horizontalPageMargin
                 anchors.verticalCenter: parent.verticalCenter
-                width: Theme.iconSizeMedium; height: width
-                sourceSize { width: width; height: height }
-                source: row.mono ? "" : app.iconUrl(model.icon, model.kind)
-                asynchronous: true
-            }
-            HighlightImage {
-                anchors.centerIn: icon
-                source: row.mono ? app.iconUrl(model.icon, model.kind) : ""
+                width: Theme.iconSizeMedium
+                icon: model.icon
+                kind: model.kind
                 highlighted: row.highlighted
             }
             Label {

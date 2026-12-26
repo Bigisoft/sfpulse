@@ -11,7 +11,6 @@ Page {
     readonly property bool asleep: !!d && d.asleep
     onAsleepChanged: backgroundUse.load()
     readonly property bool special: appId === "screen" || appId === "standby"
-    readonly property bool mono: !d || d.icon.length === 0 || d.icon.indexOf("icon-m-") === 0
 
     function load() {
         app.call("Detail", [{ "type": "s", "value": appId }], function (r) {
@@ -54,23 +53,11 @@ Page {
                 description: page.d && !page.special ? app.plain(page.d.desc) : ""
             }
 
-            Item {
-                width: parent.width
-                height: Theme.iconSizeLauncher
-                Image {
-                    anchors.centerIn: parent
-                    width: Theme.iconSizeLauncher; height: width
-                    sourceSize { width: width; height: height }
-                    source: page.d && !page.mono ? app.iconUrl(page.d.icon, page.d.kind) : ""
-                    asynchronous: true
-                }
-                HighlightImage {
-                    anchors.centerIn: parent
-                    width: Theme.iconSizeLauncher; height: width
-                    sourceSize { width: width; height: height }
-                    source: page.d && page.mono ? app.iconUrl(page.d.icon, page.d.kind) : ""
-                    color: Theme.primaryColor
-                }
+            AppIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Theme.iconSizeLauncher
+                icon: page.d ? page.d.icon : ""
+                kind: page.d ? page.d.kind : ""
             }
 
             Label {

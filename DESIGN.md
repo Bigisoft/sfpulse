@@ -106,6 +106,10 @@ Rules of the tab idiom (copied from Clock):
 |    1 h 5 min        612 mAh          212 mA        |  three stat tiles
 |    Screen on         Used           Drain now      |
 |                                                    |
+|  Last night                 6% (0.8% per hour)  >  |  SummaryRow, each only when
+|  Drain and health                0.4% per hour  >  |  it has something to show
+|  Bluetooth                      Headphones 90%  >  |
+|                                                    |
 |                      Use since unplugged (estimate)|  SectionHeader
 |  [ig]  Instagram (A)                          31%  |
 |        ##############################              |
@@ -125,6 +129,7 @@ Rules of the tab idiom (copied from Clock):
 - **Hero**: current percent, then "3 h 42 min on battery" and "from 100%, about 14 h left". While charging: "Charging" and "Showing the last discharge" (the list keeps the previous session until the next unplug, which is when Android resets it too).
 - **Chart** (`design/BatteryChart.qml`): level since unplug, line in highlight colour with a vertical gradient fill (45% to 2% alpha), three faint guide lines with 100% / 50% / 0% labels on the right, a dot at "now", and under it a thin strip marking when the screen was on, like Android's. Time axis labels: "Unplugged" and "Now". If the session is shorter than 2 samples the chart area shows a centred `secondaryColor` label "Collecting data" instead.
 - **Stat tiles**: Screen on, Used (mAh), Drain now (mA). When charging, the third tile becomes "Charging at 1450 mA".
+- **Rows with an arrow** (`SummaryRow`): "Last night" opens `NightPage`; "Drain and health" (screen-off rate, or the charger's power and time to full) opens `DrainPage` with drain, charging, charge limit and battery health; "Bluetooth" (only while a device is connected: the lowest level and whose it is) opens `BluetoothPage`. Without a connected device the pulley menu leads there. Nothing else goes on this tab: what is new gets at most one row, its details a page of their own. The list appears when all parts have answered, so no row pushes it down.
 - **Bars** are scaled to the top consumer (top row is always full), the number is the true share of the drain.
 - **Estimate wording**, kept subtle: the section header says "Use since unplugged (estimate)"; the pulley item "About the estimate" pushes a short text page explaining that drain is measured once a minute and split by screen state and CPU share. No warning icons, no footnotes on every row.
 - **Pulley menu**: "About the estimate", "Refresh" (also replays the chart wipe). Deliberately no "Reset statistics": the reset is the charger.
@@ -394,7 +399,7 @@ SetDrainWarnings(on)             -> the same, as it is after the change
 SleepReminders()                 -> { ok, on }   the switch for the reminders of sleeping apps
 SetSleepReminders(on)            -> the same, as it is after the change
 WakeReminded(id)                 -> WakeApp for the button of the reminder: the reminder tells a failure
-BluetoothBattery()               -> { ok, devices: [{ name, text, connected, ago }] }   connected first, then up to 3 away; ago in seconds
+BluetoothBattery()               -> { ok, devices: [{ name, text, low, connected, ago }] }   connected first, then up to 3 away; ago in seconds; low = the level, -1 = not known
 BluetoothNotices()               -> { ok, on }   the switch for the notices about Bluetooth devices
 SetBluetoothNotices(on)          -> the same, as it is after the change
 BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }

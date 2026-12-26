@@ -36,6 +36,8 @@ ApplicationWindow {
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
     property var btDevices: []           // Bluetooth devices with a battery level, last BluetoothBattery() reply
+    property bool btKnown: false         // the service has answered, or failed to
+    property bool nightKnown: false
     property var dataUse: null           // last good DataUse() reply
     property var night: null             // last good Night() reply
     property var appsInfo: null          // last Apps() reply without the list
@@ -191,7 +193,8 @@ ApplicationWindow {
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
         if (Qt.application.active) {   // the cover does not show them
-            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : [] }, function () { btDevices = [] })
+            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : []; btKnown = true },
+                 function () { btDevices = []; btKnown = true })
             refreshNight()
         }
         if (showPrev)
@@ -250,7 +253,17 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("SettingsPage.qml"), { updateChecks: updateChecks })
     }
     function refreshNight() {
-        call("Night", [], function (r) { night = r.ok ? r : null }, function () { night = null })
+        call("Night", [], function (r) { night = r.ok ? r : null; nightKnown = true },
+             function () { night = null; nightKnown = true })
+    }
+    function rateText(r) {
+        return r <= 0 ? "" : qsTr("%1% per hour").arg(r < 10 ? r.toFixed(1) : Math.round(r))
+    }
+    function openDrain() {
+        pageStack.push(Qt.resolvedUrl("DrainPage.qml"))
+    }
+    function openBluetooth() {
+        pageStack.push(Qt.resolvedUrl("BluetoothPage.qml"))
     }
     function openNight() {
         pageStack.push(Qt.resolvedUrl("NightPage.qml"))
