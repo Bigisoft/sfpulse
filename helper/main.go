@@ -16,6 +16,9 @@
 //     the system Settings page of an Android app uses them too. A stopped Android
 //     app is kept asleep until the user opens it again (sleep.go). Anything it reports
 //     as locked is refused here, whatever the app sends.
+//   - It follows the battery level of connected Bluetooth devices and tells
+//     the user when one connects or runs low (bluetooth.go). BluetoothNotices
+//     and SetBluetoothNotices are the switch for that.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
 //     hook: it keeps Android apps whose start at boot was turned off from
 //     starting (bootguard.go). The service does the same when it sees App
@@ -53,6 +56,7 @@ type helper struct {
 	sleep *sleepMgr
 	dns   *rdns
 	hlth  *healthStore
+	bt    *btTracker
 }
 
 // ---------- D-Bus API ----------
@@ -137,6 +141,26 @@ func (a api) background(name, id string, f func(pkg string) bgReply) (string, *d
 // its own small store.
 func (a api) BatteryHealth() (string, *dbus.Error) {
 	return toJSON(a.h.hlth.reply()), nil
+}
+
+// BluetoothNotices is the switch for the notices about Bluetooth devices.
+func (a api) BluetoothNotices() (string, *dbus.Error) {
+	return a.bluetooth("BluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.noticesOn()} })
+}
+
+func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
+	return a.bluetooth("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
+}
+
+// bluetooth is guard without the helper lock: the tracker has its own.
+func (a api) bluetooth(name string, f func() interface{}) (res string, derr *dbus.Error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s: panic: %v", name, r)
+			res, derr = errJSON(fmt.Sprintf("internal error in %s", name)), nil
+		}
+	}()
+	return toJSON(f()), nil
 }
 
 // Temperatures only reads sysfs; no helper lock.
@@ -239,6 +263,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
+	go serveNotices(c, h.bt)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -322,6 +347,7 @@ func main() {
 		bat:   newRecorder(),
 		dns:   newRDNS(),
 		hlth:  newHealthStore(),
+		bt:    newBtTracker(btFile),
 	}
 	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)
@@ -329,6 +355,7 @@ func main() {
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
 	go h.sleep.loop()
+	go watchBluetooth(h.bt)
 
 	var err error
 	h.sys, err = dbus.ConnectSystemBus()
@@ -371,6 +398,7 @@ func main() {
 			h.minute(b)
 			h.bat.save()
 			h.mu.Unlock()
+			h.bt.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return
 		case <-fast.C:

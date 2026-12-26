@@ -198,6 +198,9 @@ ApplicationWindow {
               : qsTr("Charger")
         return c.fast ? qsTr("%1, fast charging").arg(t) : t
     }
+    function openSettings() {
+        pageStack.push(Qt.resolvedUrl("SettingsPage.qml"), { updateChecks: updateChecks })
+    }
     function openSleeping() {
         pageStack.push(Qt.resolvedUrl("SleepingPage.qml"))
     }
@@ -390,6 +393,18 @@ ApplicationWindow {
         }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(!on)
+        })
+    }
+
+    // the switch for notices about Bluetooth devices; done(on) gets the state
+    // now in effect, or null when the service did not answer
+    function bluetoothNotices(done) {
+        call("BluetoothNotices", [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+    }
+    function setBluetoothNotices(on, done) {
+        call("SetBluetoothNotices", [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+            Notices.show(qsTr("Pulse service is not running"), Notice.Short)
+            done(null)
         })
     }
 
