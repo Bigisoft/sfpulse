@@ -356,6 +356,7 @@ Network() ->
 
 DataUse() ->                    // bytes: [Wi-Fi, mobile, of both with the screen off]
 { "ok": true, "available": true, "since": "2026-03-04",
+  "leftToday": 0, "leftMonth": 1200000, "full": false,        // bytes in no app's total
   "today": [48000000, 0, 9000000], "month": [910000000, 52000000, 200000000],
   "apps": [ { "id": "a:org.example.chat", "name": "Chat", "icon": "...", "kind": "android",
               "today": [12000000, 0, 3000000], "month": [80000000, 9000000, 30000000] } ] }   // id "rest" = Sailfish and system

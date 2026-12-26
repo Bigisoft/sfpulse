@@ -15,13 +15,14 @@ const (
 	dataTodayFile = "data-today.json" // small, written now and then
 	dataHistFile  = "data.json"       // the days before, written once a day
 
-	dataSettled = 60 // readings, about an hour of a phone in use
+	dataSettled = 60 // minutes
 
 	idDataRest = "rest" // everything that is no Android app
 
 	linkWifi   = "wifi"
 	linkMobile = "mobile"
 	linkSkip   = "skip" // inside the phone
+	linkGone   = "gone" // ended before anybody explained it
 	// "" is an interface nobody has explained yet: its bytes wait
 )
 
@@ -38,7 +39,8 @@ func (u *dataUse) add(v dataUse) {
 
 type dataDay struct {
 	Day string             `json:"day"`
-	Use map[string]dataUse `json:"use"` // by group id
+	Use map[string]dataUse `json:"use"`           // by group id
+	Out int64              `json:"out,omitempty"` // bytes on interfaces that stayed unknown
 }
 
 type dataTracker struct {
@@ -46,7 +48,7 @@ type dataTracker struct {
 	last    map[counterKey]int64 // booked so far, of this run's counters
 	today   dataDay
 	hist    []dataDay
-	reads   int // of this day in this run
+	minutes int // of this day in this run
 	dirty   bool
 	waiting int64 // bytes on interfaces nobody has explained
 }
@@ -89,11 +91,11 @@ func (t *dataTracker) setDay(day string) {
 	if t.today.Day == day {
 		return
 	}
-	if t.today.Day != "" && len(t.today.Use) > 0 {
+	if t.today.Day != "" && (len(t.today.Use) > 0 || t.today.Out > 0) {
 		t.hist = append(t.hist, t.today)
 		t.saveHist()
 	}
-	t.today, t.reads = dataDay{Day: day}, 0
+	t.today, t.minutes = dataDay{Day: day}, 0
 	for _, d := range t.hist {
 		if d.Day == day {
 			t.today = d
@@ -103,20 +105,21 @@ func (t *dataTracker) setDay(day string) {
 	t.save()
 }
 
-// prune drops the days before the month before, and days that have not come
-// yet. Only after a while in a day: right after a start the clock can be
-// years off, and everything would be gone.
+// prune, once a minute, drops the days before the month before. The clock can
+// be years off after a start: it waits an hour of a day, and for a day not
+// long before this one. Days that have not come yet stay, they are not shown.
 func (t *dataTracker) prune() {
-	if t.reads++; t.reads != dataSettled {
+	if t.minutes++; t.minutes != dataSettled {
 		return
 	}
-	from, keep := monthBefore(t.today.Day), []dataDay{}
+	from, keep, near := monthBefore(t.today.Day), []dataDay{}, false
 	for _, d := range t.hist {
-		if d.Day >= from && d.Day < t.today.Day {
+		if d.Day >= from {
 			keep = append(keep, d)
+			near = near || d.Day < t.today.Day
 		}
 	}
-	if len(keep) < len(t.hist) {
+	if near && len(keep) < len(t.hist) {
 		t.hist = keep
 		t.saveHist()
 	}
@@ -140,7 +143,6 @@ func monthBefore(day string) string {
 // that time. It returns the bytes booked now by Android app.
 func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uint32) string, link func(uint32) string, off bool) map[string]int64 {
 	t.setDay(day)
-	t.prune()
 	booked := map[string]int64{}
 	t.waiting = 0
 	for k, n := range counts {
@@ -149,7 +151,7 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 			continue
 		}
 		id := who(k.uid)
-		if id == "" {
+		if id == "" && link(k.ifindex) != linkGone {
 			continue
 		}
 		var u dataUse
@@ -160,6 +162,11 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 			u[1] = d
 		case linkSkip:
 			t.last[k] = n
+			continue
+		case linkGone:
+			t.last[k] = n
+			t.today.Out += d
+			t.dirty = true
 			continue
 		default:
 			t.waiting += d
@@ -327,4 +334,27 @@ func parsePasswd(s string) map[uint32]bool {
 		}
 	}
 	return out
+}
+
+// left is what no app's total holds, of a day and its month: bytes on
+// interfaces nobody could explain, such as a tunnel.
+func (t *dataTracker) left(day string) (today, month int64) {
+	today, month = t.waiting, t.waiting
+	for _, d := range append(append([]dataDay(nil), t.hist...), t.today) {
+		if len(d.Day) != 10 || len(day) != 10 || d.Day[:7] != day[:7] || d.Day > day {
+			continue
+		}
+		month += d.Out
+		if d.Day == day {
+			today += d.Out
+		}
+	}
+	return today, month
+}
+
+// forget drops what is remembered of counters that were deleted.
+func (t *dataTracker) forget(keys []counterKey) {
+	for _, k := range keys {
+		delete(t.last, k)
+	}
 }
