@@ -28,6 +28,20 @@ func (h *helper) watchDrain(now int64, dt, screenSecs, mah float64, dropped int,
 			n.open = openPage(f.id)
 		}
 		n.title, n.body = drainText(f, name)
-		go h.notes.add(n) // the home screen may take its time
+		h.found = append(h.found, n)
 	}
+}
+
+// showFound hands the warnings on, after the note box knows whether the phone
+// is in use. The helper lock is held; the home screen may take its time.
+func (h *helper) showFound(b batReading) {
+	busy := h.bat.screen.on || onCharger(b.status, b.online) || h.bt.calling()
+	found := h.found
+	h.found = nil
+	go func() {
+		h.notes.setBusy(busy)
+		for _, n := range found {
+			h.notes.add(n)
+		}
+	}()
 }

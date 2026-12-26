@@ -38,6 +38,7 @@ type note struct {
 	at          int64
 	key         string // finds it again in the home screen's list
 	tries       int
+	absent      bool // looked up after a failed try: the user never saw it
 }
 
 type notePoster interface {
@@ -101,9 +102,13 @@ func (b *noteBox) flush() {
 		if b.now()-n.at > noteKeep {
 			continue
 		}
-		if !failed && !(n.patient && b.busy) {
-			err := b.send(&n)
+		if !failed && !(n.patient && b.busy && (n.tries == 0 || n.absent)) {
+			done, err := b.send(&n)
+			if done {
+				continue
+			}
 			if err == nil {
+				rest = append(rest, n)
 				continue
 			}
 			failed = true // the session side starts over
@@ -118,15 +123,22 @@ func (b *noteBox) flush() {
 }
 
 // send shows a note. A call that failed may still have come through, when the
-// home screen was only slow, so a second try looks first.
-func (b *noteBox) send(n *note) error {
-	n.tries++
-	if n.tries > 1 {
-		if there, err := b.out.listed(n.key); err != nil || there {
-			return err
+// home screen was only slow, so after that it looks first, also while the
+// note has to wait: the user may close it in the meantime.
+func (b *noteBox) send(n *note) (done bool, err error) {
+	if n.tries > 0 && !n.absent {
+		there, err := b.out.listed(n.key)
+		if err != nil || there {
+			return there, err
 		}
+		n.absent = true
 	}
-	return b.out.post(*n)
+	if n.patient && b.busy {
+		return false, nil
+	}
+	n.tries, n.absent = n.tries+1, false
+	err = b.out.post(*n)
+	return err == nil, err
 }
 
 // remoteAction is a D-Bus call the home screen makes for a tap.

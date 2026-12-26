@@ -123,3 +123,32 @@ func TestNoteOnTheWire(t *testing.T) {
 		t.Fatalf("a note without actions: %q %v", actions, hints)
 	}
 }
+
+func TestNotesClosedWhileWaiting(t *testing.T) {
+	b := newNoteBox()
+	u := &fakePoster{slow: true}
+	b.setPoster(u)
+	b.add(note{title: "one", patient: true})
+	b.setBusy(true) // the phone is picked up, the notice is read and closed
+	u.notes, u.slow = nil, false
+	b.setBusy(false)
+	if len(u.notes) != 0 {
+		t.Fatal("shown again")
+	}
+}
+
+func TestNotesPatientAfterAFailure(t *testing.T) {
+	b := newNoteBox()
+	u := &fakePoster{fail: true}
+	b.setPoster(u)
+	b.add(note{title: "one", patient: true})
+	u.fail = false
+	b.setBusy(true)
+	if len(u.notes) != 0 {
+		t.Fatal("shown while the phone is in use")
+	}
+	b.setBusy(false)
+	if len(u.notes) != 1 {
+		t.Fatal("lost")
+	}
+}

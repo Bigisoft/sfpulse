@@ -61,6 +61,7 @@ type helper struct {
 	night *nightTracker
 	drain *drainWatch
 	notes *noteBox
+	found []note // warnings of this minute
 }
 
 // ---------- D-Bus API ----------
@@ -447,7 +448,7 @@ func main() {
 			h.bat.sampleCurrent(st, cur, online)
 			if n%4 == 0 {
 				h.minute(b)
-				go h.notes.setBusy(h.bat.screen.on || onCharger(b.status, b.online) || h.bt.calling())
+				h.showFound(b)
 			}
 			h.mu.Unlock()
 		}
