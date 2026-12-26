@@ -727,7 +727,10 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 		return none, errNotNow
 	}
 	if d := objs[dbus.ObjectPath(g.path)][bluezDevice]; !isAudio(d) {
-		if !isTrue(d, "ServicesResolved") { // the list may not be complete
+		uuids, _ := d["UUIDs"].Value().([]string)
+		icon, _ := d["Icon"].Value().(string)
+		if !isTrue(d, "ServicesResolved") && (len(uuids) == 0 || strings.HasPrefix(icon, "audio-")) {
+			// the list may not be complete
 			return none, errNotNow
 		}
 		return none, errOther
@@ -820,7 +823,7 @@ func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects,
 		if ctx.Err() != nil {
 			return side, ctx.Err()
 		}
-		if spent >= r.limits.atOnce { // a real try that failed
+		if spent >= r.limits.atOnce && !notSent(e) { // a real try that failed
 			if tries > 1 {
 				log.Printf("bluetooth: left and right: failed after %s", took())
 				return side, errLate

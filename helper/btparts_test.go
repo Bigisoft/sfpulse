@@ -953,7 +953,7 @@ func (p *partsTest) refuse(n int) {
 
 func TestPartsConnectWaitsForAGap(t *testing.T) {
 	p := newPartsTest(t)
-	p.r.limits.refused = time.Minute
+	p.r.limits.atOnce, p.r.limits.refused = time.Minute, time.Minute
 	p.refuse(5)
 	calls := p.pass(30)
 	if strings.Count(calls, "dev_side Connect") != 6 || strings.Count(calls, "StartDiscovery") != 1 {
@@ -1036,7 +1036,7 @@ func TestPartsWaitingForAGapEndsAtOnce(t *testing.T) {
 // BlueZ forgets a device with a passing address after half a minute.
 func TestPartsSearchesAgainWhenBlueZForgot(t *testing.T) {
 	p := newPartsTest(t)
-	p.r.limits.refused = time.Minute
+	p.r.limits.atOnce, p.r.limits.refused = time.Minute, time.Minute
 	p.refuse(4)
 	tries := 0
 	p.f.on["dev_side Connect"] = func() error {
@@ -1300,6 +1300,39 @@ func TestPartsRealFailuresAfterWaitingEndIt(t *testing.T) {
 		if r := p.reads(); r.Fails != 0 || (r.Stop != "") != (i == partsLate) {
 			t.Fatalf("visit %d: %+v", i, r)
 		}
+	}
+}
+
+// However long that answer took, nothing was sent.
+func TestPartsASlowAnswerThatItCouldNotStart(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["dev_side Connect"] = func() error {
+		time.Sleep(80 * time.Millisecond) // more than atOnce
+		return dbus.Error{Name: "org.bluez.Error.Failed", Body: []interface{}{"Input/output error"}}
+	}
+	p.pass(30)
+	if r := p.reads(); r.Fails != 0 || r.Late != 0 || r.Busy != 1 {
+		t.Errorf("%+v", r)
+	}
+}
+
+// A watch or a keyboard is asked once, also when BlueZ did not ask for its
+// services in this connection.
+func TestPartsOtherDevicesWithoutResolvedServices(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.set(padPath, bluezDevice, "UUIDs", []string{"00001124-0000-1000-8000-00805f9b34fb"})
+	p.f.set(padPath, bluezDevice, "ServicesResolved", false)
+	p.pass(100)
+	if r := p.reads(); r.Stop != "other" {
+		t.Errorf("a keyboard: %+v", r)
+	}
+	p = newPartsTest(t)
+	p.f.set(padPath, bluezDevice, "UUIDs", []string{"0000180f-0000-1000-8000-00805f9b34fb"})
+	p.f.set(padPath, bluezDevice, "Icon", "audio-headset")
+	p.f.set(padPath, bluezDevice, "ServicesResolved", false)
+	p.pass(100)
+	if r := p.reads(); r.Stop != "" || r.Last == 0 {
+		t.Errorf("a headset of which not all is known: %+v", r)
 	}
 }
 
