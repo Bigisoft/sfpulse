@@ -379,6 +379,8 @@ BackgroundUse(id)                -> { ok, state: unrestricted|optimized|restrict
                                       code: ""|not-running|system|no-answer|refused, error }   asleep: state is the choice it wakes up to
 SetBackgroundUse(id, choice)     -> the same, as Android reports it after the change
 Night()                          -> { ok, last: null or { start, end, charged, lost, rate, sleptPct, woken, blocked, android, wokenBy: [{ name, pct, raw }], busy: [{ id, name, icon, kind, secs }] }, usual, nights: [...] }   usual and sleptPct -1 when unknown; Battery() has wokenBy too
+DrainWarnings()                  -> { ok, on }   the switch for the warnings about unusual drain
+SetDrainWarnings(on)             -> the same, as it is after the change
 BluetoothBattery()               -> { ok, devices: [{ name, text, connected, ago }] }   connected first, then up to 3 away; ago in seconds
 BluetoothNotices()               -> { ok, on }   the switch for the notices about Bluetooth devices
 SetBluetoothNotices(on)          -> the same, as it is after the change

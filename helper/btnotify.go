@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 )
 
-// Shows the Bluetooth notices in the user's session. The service already has
+// Shows the notices in the user's session. The service already has
 // a connection to the session bus for the Pulse app, and the home screen
 // takes notifications from it like from any app, so no second program has to
 // run as the user.
@@ -16,7 +17,8 @@ import (
 const (
 	notifyName  = "org.freedesktop.Notifications"
 	notifyPath  = "/org/freedesktop/Notifications"
-	notifyOwner = "sfpulse-bluetooth" // marks our notices, to find them again
+	notifyOwner = "sfpulse-bluetooth" // marks the Bluetooth notices, to find them again
+	noteOwner   = "sfpulse-notes"     // and the ones that stay as they are (notes.go)
 	btIcon      = "icon-m-bluetooth"
 )
 
@@ -42,10 +44,14 @@ func (s *sessionNotices) call(method string, args ...interface{}) *dbus.Call {
 }
 
 func (s *sessionNotices) notify(id uint32, summary, body string, hints map[string]dbus.Variant) (uint32, error) {
-	hints["x-nemo-owner"] = dbus.MakeVariant(notifyOwner)
+	return s.send(notifyOwner, btIcon, id, summary, body, []string{}, hints)
+}
+
+func (s *sessionNotices) send(owner, icon string, id uint32, summary, body string, actions []string, hints map[string]dbus.Variant) (uint32, error) {
+	hints["x-nemo-owner"] = dbus.MakeVariant(owner)
 	hints["urgency"] = dbus.MakeVariant(byte(1))
 	var got uint32
-	err := s.call("Notify", "Pulse", id, btIcon, summary, body, []string{}, hints, int32(-1)).Store(&got)
+	err := s.call("Notify", "Pulse", id, icon, summary, body, actions, hints, int32(-1)).Store(&got)
 	if err != nil {
 		select {
 		case s.failed <- struct{}{}:
@@ -53,6 +59,29 @@ func (s *sessionNotices) notify(id uint32, summary, body string, hints map[strin
 		}
 	}
 	return got, err
+}
+
+// post shows a note. A tap on it, or on one of its buttons, is a D-Bus call
+// the home screen makes.
+func (s *sessionNotices) post(n note) error {
+	actions, hints := n.wire()
+	_, err := s.send(noteOwner, n.icon, 0, n.title, n.body, actions, hints)
+	return err
+}
+
+func (n note) wire() (actions []string, hints map[string]dbus.Variant) {
+	actions, hints = []string{}, map[string]dbus.Variant{}
+	add := func(name, label, remote string) {
+		actions = append(actions, name, label)
+		hints["x-nemo-remote-action-"+name] = dbus.MakeVariant(remote)
+	}
+	if n.open != "" {
+		add("default", "", n.open)
+	}
+	for i, a := range n.actions {
+		add(fmt.Sprintf("action%d", i+1), a.label, a.remote)
+	}
+	return
 }
 
 // banner has no summary and body of its own, only a preview, and is
@@ -120,13 +149,17 @@ func ownNotices(list []listedNotice) []uint32 {
 	return ids
 }
 
-// serveNotices gives the tracker a way to the user for as long as this
+// serveNotices gives the tracker and the notes a way to the user for as long as this
 // session bus connection lives and the home screen runs. When a call fails,
 // also by a home screen too busy to answer, nobody knows what the user sees:
 // then our notices are cleared and shown anew a little later.
-func serveNotices(c *dbus.Conn, t *btTracker) {
+func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox) {
 	s := newSessionNotices(c)
-	defer t.dropNotifier(s)
+	drop := func() {
+		t.dropNotifier(s)
+		notes.dropPoster(s)
+	}
+	defer drop()
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("bluetooth: notices: panic: %v", r)
@@ -154,7 +187,7 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 		}
 	}
 	again := func() {
-		t.dropNotifier(s)
+		drop()
 		settle()
 		if time.Since(failedAt) > 2*noticeRest { // it has worked in between
 			wait = noticeRetry
@@ -167,7 +200,7 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 	}
 	up := func() {
 		retry = nil
-		t.dropNotifier(s) // nothing may be shown between clearing and starting anew
+		drop() // nothing may be shown between clearing and starting anew
 		var there bool
 		if err := c.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, notifyName).Store(&there); err != nil || !there {
 			return // its name coming up is a signal
@@ -179,6 +212,7 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 		}
 		settle()
 		t.setNotifier(s)
+		notes.setPoster(s)
 	}
 	up()
 	for {

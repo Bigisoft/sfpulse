@@ -44,6 +44,8 @@ install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
 install -D -m 644 %{_sourcedir}/sfpulse.desktop %{buildroot}/usr/share/applications/sfpulse.desktop
+# opens the app when one of its notices is tapped
+install -D -m 644 %{_sourcedir}/org.sfpulse.app.service %{buildroot}/usr/share/dbus-1/services/org.sfpulse.app.service
 # tab icon next to the theme's icons, so it is tinted for light and dark ambiences;
 # one drawing per display scale, thin lines like the system icons
 for z in z1.0 z1.25 z1.5 z1.5-large z1.75 z2.0 z2.5; do
@@ -152,5 +154,6 @@ fi
 /etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 /usr/share/sfpulse
 /usr/share/applications/sfpulse.desktop
+/usr/share/dbus-1/services/org.sfpulse.app.service
 /usr/share/themes/sailfish-default/silica/*/icons-monochrome/icon-m-sfpulse-thermometer.png
 %dir /var/lib/sfpulse
