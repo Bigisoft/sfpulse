@@ -93,3 +93,15 @@ func TestQMLPagesSetEachPropertyOnce(t *testing.T) {
 		}
 	}
 }
+
+// BackgroundUse.qml also runs inside the system Settings app, where nothing of
+// Pulse's own window exists.
+func TestBackgroundUseStandsAlone(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "app", "qml", "BackgroundUse.qml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`\bapp\.\w+|\bpageStack\b`).FindString(string(b)); m != "" {
+		t.Errorf("uses %q of Pulse's own window", m)
+	}
+}

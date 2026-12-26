@@ -37,7 +37,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfpulse .
       - name: Collect files
         run: |
-          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
+          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh helper/sfpulse-settings-page.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |

@@ -23,8 +23,8 @@ PAGES=${SFPULSE_PAGES:-/usr/share/jolla-settings/pages}
 QML=/usr/share/sfpulse/qml/BackgroundUse.qml
 BEGIN="// sfpulse begin: Background use (taken out when Pulse is removed)"
 END="// sfpulse end"
-T=
-trap '[ -z "$T" ] || rm -f "$T" "$T.orig"' EXIT
+W=
+trap '[ -z "$W" ] || rm -rf "$W"' EXIT
 
 # regular files only, never through a link
 plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
@@ -103,7 +103,7 @@ restore() {
     rc=0
     while IFS= read -r f; do
       has_block "$f" || continue
-      if strip "$f" "$T" && put "$T" "$f"; then echo "background use taken out of the Settings page"
+      if strip "$f" "$W/orig" && put "$W/orig" "$f"; then echo "background use taken out of the Settings page"
       else echo "$f: could not take the block out"; rc=1; fi
     done
     exit $rc
@@ -118,19 +118,21 @@ apply() {
     n=$((n + 1)); found=$f
   done
   if [ $n != 1 ]; then echo "no Settings page for Android apps found that fits: left alone"; return 1; fi
-  strip "$found" "$T.orig" || { echo "the Settings page has a damaged block: left alone"; return 1; }
-  place=$(find_place "$T.orig") || { echo "this version of the Settings page is not known: left alone"; return 1; }
+  strip "$found" "$W/orig" || { echo "the Settings page has a damaged block: left alone"; return 1; }
+  place=$(find_place "$W/orig") || { echo "this version of the Settings page is not known: left alone"; return 1; }
   set -- $place
-  { head -n "$1" "$T.orig" && block "$2" "$3" && tail -n +$(($1 + 1)) "$T.orig"; } > "$T" || return 1
-  cmp -s "$T" "$found" && return 0
-  cp "$T" "$T.new" && strip "$T.new" "$T" && cmp -s "$T" "$T.orig" && mv -f "$T.new" "$T" ||
-    { rm -f "$T.new"; echo "the block could not be taken out again: page left alone"; return 1; }
-  put "$T" "$found" || { echo "could not write the Settings page"; return 1; }
+  { head -n "$1" "$W/orig" && block "$2" "$3" && tail -n +$(($1 + 1)) "$W/orig"; } > "$W/new" || return 1
+  cmp -s "$W/new" "$found" && return 0
+  # only a page that can be put back exactly is changed
+  if ! strip "$W/new" "$W/back" || ! cmp -s "$W/back" "$W/orig"; then
+    echo "the block could not be taken out again: page left alone"; return 1
+  fi
+  put "$W/new" "$found" || { echo "could not write the Settings page"; return 1; }
   echo "background use added to the Settings page"
 }
 
 case "${1:-}" in
-apply|restore) T=$(mktemp) || exit 1; "$1" ;;
+apply|restore) W=$(mktemp -d) && "$1" ;;
 check) pages | { while IFS= read -r f; do has_block "$f" && block_lines "$f" >/dev/null && exit 0; done; exit 1; } ;;
 *) echo "usage: $0 apply|restore|check" >&2; exit 2 ;;
 esac

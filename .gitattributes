@@ -1,2 +1,4 @@
 # the App Support hook is run by /bin/sh on the phone: always LF
 helper/sfpulse-boot-guard.sh text eol=lf
+# run by /bin/sh on the phone and by the tests: always LF
+helper/sfpulse-settings-page.sh text eol=lf
