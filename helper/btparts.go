@@ -720,7 +720,10 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 	if !radioFree(objs, g.path) || !stands(objs, g) {
 		return none, errNotNow
 	}
-	if !isAudio(objs[dbus.ObjectPath(g.path)][bluezDevice]) {
+	if d := objs[dbus.ObjectPath(g.path)][bluezDevice]; !isAudio(d) {
+		if !isTrue(d, "ServicesResolved") { // the list may not be complete
+			return none, errNotNow
+		}
 		return none, errOther
 	}
 	*before = soundChannels(objs, g.path)
@@ -779,10 +782,10 @@ func (r *partsReader) listen(ctx context.Context, l partsLink, char string, kind
 // been found anew: BlueZ keeps one with a fixed address from the first try
 // on, but forgets one with a passing address after half a minute.
 func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects, adapter, side string, g partsTarget, sent *bool) (string, error) {
-	start, tries, slowest := time.Now(), 0, time.Duration(0)
+	start, tries, later, slowest := time.Now(), 0, 0, time.Duration(0)
 	last := start // when something can last have reached the device
 	took := func() string {
-		return fmt.Sprintf("%d tries in %d s, slowest refusal %d ms", tries, int(time.Since(start).Seconds()), slowest.Milliseconds())
+		return fmt.Sprintf("%d tries in %d s, slowest refusal %d ms, %d refused later than at once", tries, int(time.Since(start).Seconds()), slowest.Milliseconds(), later)
 	}
 	for {
 		*sent = true
@@ -798,8 +801,12 @@ func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects,
 			return side, nil
 		}
 		var e dbus.Error
-		if answered := errors.As(err, &e); !answered || spent > r.limits.instant {
-			last = time.Now()
+		answered := errors.As(err, &e)
+		if !notSent(e) {
+			later++
+			if !answered || spent > r.limits.instant {
+				last = time.Now()
+			}
 		}
 		// when nothing has reached the device for a while, what happens to it
 		// from now on is not our doing
@@ -829,7 +836,7 @@ func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects,
 		default:
 			objs, lookErr := l.objects(ctx)
 			if lookErr != nil {
-				return side, lookErr
+				return side, errNotNow
 			}
 			if _, there := objs[dbus.ObjectPath(side)]; there {
 				return side, err
@@ -850,6 +857,12 @@ func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects,
 			return side, ctx.Err()
 		}
 	}
+}
+
+// notSent: BlueZ could not even start to connect. It has one other text for all
+// that fails later, be it the radio or the device.
+func notSent(e dbus.Error) bool {
+	return e.Name == "org.bluez.Error.Failed" && len(e.Body) > 0 && e.Body[0] == "Input/output error"
 }
 
 // search looks for the low energy side of a device for a short time.

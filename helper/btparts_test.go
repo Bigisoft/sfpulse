@@ -115,7 +115,9 @@ func (f *fakeBlue) call(ctx context.Context, p, method string, args ...interface
 			f.refuse--
 			f.mu.Unlock()
 			if extra != nil {
-				_ = extra()
+				if err := extra(); err != nil {
+					return err
+				}
 			}
 			return dbus.Error{Name: "org.bluez.Error.Failed"}
 		}
@@ -951,6 +953,7 @@ func (p *partsTest) refuse(n int) {
 
 func TestPartsConnectWaitsForAGap(t *testing.T) {
 	p := newPartsTest(t)
+	p.r.limits.refused = time.Minute
 	p.refuse(5)
 	calls := p.pass(30)
 	if strings.Count(calls, "dev_side Connect") != 6 || strings.Count(calls, "StartDiscovery") != 1 {
@@ -1009,7 +1012,7 @@ func TestPartsWaitingForAGapEndsAtOnce(t *testing.T) {
 		"disconnected": func(p *partsTest) { p.f.set(padPath, bluezDevice, "Connected", false); p.disconnect() },
 	} {
 		p := newPartsTest(t)
-		p.r.limits.refused = time.Minute
+		p.r.limits.instant, p.r.limits.atOnce, p.r.limits.refused = time.Second, time.Minute, time.Minute
 		p.refuse(1 << 30)
 		tries := 0
 		p.f.on["dev_side Connect"] = func() error {
@@ -1033,6 +1036,7 @@ func TestPartsWaitingForAGapEndsAtOnce(t *testing.T) {
 // BlueZ forgets a device with a passing address after half a minute.
 func TestPartsSearchesAgainWhenBlueZForgot(t *testing.T) {
 	p := newPartsTest(t)
+	p.r.limits.refused = time.Minute
 	p.refuse(4)
 	tries := 0
 	p.f.on["dev_side Connect"] = func() error {
@@ -1178,6 +1182,22 @@ func TestPartsWhichLossCounts(t *testing.T) {
 			}
 			return nil
 		}, 0, true},
+		{"in a slow try that BlueZ could not start", func(p *partsTest, since time.Duration, try int) error {
+			if since > 2*calm {
+				time.Sleep(slow)
+				p.goAway()
+				return dbus.Error{Name: "org.bluez.Error.Failed", Body: []interface{}{"Input/output error"}}
+			}
+			return nil
+		}, 0, false},
+		{"in a try without an answer", func(p *partsTest, since time.Duration, try int) error {
+			if since > 2*calm {
+				p.setCall(true)
+				p.goAway()
+				return context.Canceled
+			}
+			return nil
+		}, 0, true},
 		{"in a long try that a call ends", func(p *partsTest, since time.Duration, try int) error {
 			if try == 5 {
 				time.Sleep(2 * calm)
@@ -1188,12 +1208,17 @@ func TestPartsWhichLossCounts(t *testing.T) {
 			return nil
 		}, 5, true},
 		{"after it got through late", func(p *partsTest, since time.Duration, try int) error {
-			if try == 5 {
-				time.Sleep(2 * calm)
+			p.f.mu.Lock()
+			through := p.f.refuse == 0
+			if since > 2*calm {
+				p.f.refuse = 0 // the next one
+			}
+			p.f.mu.Unlock()
+			if through {
 				p.goAway()
 			}
 			return nil
-		}, 5, true},
+		}, 0, true},
 	} {
 		p := newPartsTest(t)
 		p.r.limits.instant, p.r.limits.atOnce, p.r.limits.refused, p.r.limits.calm = 100*ms, time.Minute, time.Minute, calm
@@ -1274,6 +1299,19 @@ func TestPartsRealFailuresAfterWaitingEndIt(t *testing.T) {
 		p.pass(3700)
 		if r := p.reads(); r.Fails != 0 || (r.Stop != "") != (i == partsLate) {
 			t.Fatalf("visit %d: %+v", i, r)
+		}
+	}
+}
+
+// Without its services BlueZ may not know yet that it is an audio device.
+func TestPartsUnknownServicesAreNoVerdict(t *testing.T) {
+	for _, known := range []bool{false, true} {
+		p := newPartsTest(t)
+		p.f.set(padPath, bluezDevice, "UUIDs", []string{})
+		p.f.set(padPath, bluezDevice, "ServicesResolved", known)
+		p.wantCalls("nothing is sent", p.pass(100), "")
+		if r := p.reads(); r.Last == 0 || (r.Stop == "other") != known || r.Fails != 0 {
+			t.Errorf("services known %v: %+v", known, r)
 		}
 	}
 }
