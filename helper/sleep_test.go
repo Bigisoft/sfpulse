@@ -136,7 +136,9 @@ func TestPutAgainKeepsFirstValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	// stopped again while asleep: Android now reports Pulse's own "ignore"
+	// for both app ops
 	answer = strings.Replace(answer, "RUN_IN_BACKGROUND: allow", "RUN_IN_BACKGROUND: ignore", 1)
+	answer = strings.Replace(answer, "No operations.", "RUN_ANY_IN_BACKGROUND: ignore", 1)
 	if err := m.put([]string{"com.facebook.katana"}); err != nil {
 		t.Fatal(err)
 	}
