@@ -235,3 +235,15 @@ func TestBluetoothPageOneUnknownList(t *testing.T) {
 		t.Error("the known list has no block")
 	}
 }
+
+// The label runs inside the system's pages, where nothing of Pulse's window
+// exists.
+func TestBluetoothPageLabelStandsAlone(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "app", "qml", "BluetoothLevel.qml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := regexp.MustCompile(`\bapp\.\w+|\bpageStack\b`).FindString(string(b)); m != "" {
+		t.Errorf("it uses %q of Pulse's own window", m)
+	}
+}
