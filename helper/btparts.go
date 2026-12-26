@@ -27,8 +27,10 @@ import (
 //   - Which: audio devices, and of those only the ones whose low energy side
 //     offers a service in partsKinds. Two devices of the same name: neither.
 //   - Three failures in a row end it for a device. So does, at once, the loss
-//     of its sound connection during a visit or within partsGuard after it.
-//     Only turning the switch off and on again starts anew.
+//     of its sound connection during a visit. A device that disconnects within
+//     partsGuard after one was perhaps just put away: the first time is a
+//     pause for a day, the second one ends it too. Only turning the switch off
+//     and on again starts anew. The list and the settings say so (stopped).
 //
 // All state is in btTracker, under its lock.
 
@@ -38,8 +40,9 @@ const (
 	partsEvery  = 3600 // seconds between visits
 	partsRetry  = 600  // seconds after a visit without a result, also across connections
 	partsFresh  = partsEvery + 300
-	partsBusy   = 60 // seconds until the next look when there was sound
-	partsTidy   = 60 // seconds until the next try to end a link that is left
+	partsPause  = 24 * 3600 // seconds without visits after the first loss
+	partsBusy   = 60        // seconds until the next look when there was sound
+	partsTidy   = 60        // seconds until the next try to end a link that is left
 	partsTries  = 3
 )
 
@@ -112,6 +115,23 @@ type btReads struct {
 	OK    bool   `json:"ok,omitempty"`    // it gave levels
 	Fails int    `json:"fails,omitempty"` // in a row
 	Stop  string `json:"stop,omitempty"`  // why there are no more visits: failed, lost, other
+	Lost  int    `json:"lost,omitempty"`  // times it disconnected soon after a visit
+	Pause int64  `json:"pause,omitempty"` // no visits until then
+}
+
+func (v *btReads) paused(now int64) bool { return now < v.Pause }
+
+// note is what the list says about a device that is no longer visited. One
+// that never told left and right has nothing to say.
+func (v *btReads) note(now int64) string {
+	switch {
+	case v == nil:
+	case v.Stop == "failed" || v.Stop == "lost":
+		return "stopped"
+	case v.Stop == "" && v.paused(now):
+		return "paused"
+	}
+	return ""
 }
 
 // btVisit is kept while the low energy side may be connected.
@@ -142,6 +162,22 @@ func (t *btTracker) leftRightOn() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.st.LeftRight
+}
+
+type leftRightReply struct {
+	OK      bool `json:"ok"`
+	On      bool `json:"on"`
+	Stopped bool `json:"stopped"` // for a device, until the switch is used
+}
+
+func (t *btTracker) leftRightReply() leftRightReply {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	rep := leftRightReply{OK: true, On: t.st.LeftRight}
+	for _, r := range t.st.Devices {
+		rep.Stopped = rep.Stopped || rep.On && r.Reader.note(t.now()) == "stopped"
+	}
+	return rep
 }
 
 // setLeftRight is the user's switch. Turning it on gives every device a new
@@ -233,6 +269,10 @@ func (t *btTracker) visitDue(d *btDevice) bool {
 	if d.since > now { // the clock was set back
 		d.since = now
 	}
+	if r := t.st.Devices[d.addr]; r != nil && r.Reader != nil && r.Reader.Pause-now > partsPause {
+		r.Reader.Pause = now + partsPause
+		t.dirty = true
+	}
 	if !d.connected || !d.paired || now-d.since < partsSettle {
 		return false
 	}
@@ -249,7 +289,7 @@ func (t *btTracker) visitDue(d *btDevice) bool {
 	if v.OK && v.Last > d.since {
 		wait = partsEvery
 	}
-	return v.Stop == "" && now-v.Last >= wait
+	return v.Stop == "" && !v.paused(now) && now-v.Last >= wait
 }
 
 // startVisit notes the visit before anything is sent, so that a crash cannot
@@ -304,13 +344,23 @@ func (t *btTracker) failed(v *btReads) {
 	}
 }
 
-// lostSound ends the visits to a device for good.
-func (t *btTracker) lostSound(g partsTarget) {
+// lostSound ends the visits to a device for good, or for a day when it may
+// just have been put away.
+func (t *btTracker) lostSound(g partsTarget, away bool) {
 	t.do(func() {
-		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil {
-			r.Reader.Stop = "lost"
-			t.dirty = true
+		r := t.st.Devices[g.addr]
+		if r == nil || r.Reader == nil {
+			return
 		}
+		v := r.Reader
+		t.dirty = true
+		if v.Lost++; away && v.Lost < 2 {
+			v.Pause = t.now() + partsPause
+			log.Printf("bluetooth: left and right: the device disconnected soon after a visit, the next one is tomorrow")
+			return
+		}
+		v.Stop = "lost"
+		log.Printf("bluetooth: left and right: the sound connection was lost with a visit, no more visits to this device")
 	})
 }
 
@@ -529,6 +579,7 @@ func (r *partsReader) visit(g partsTarget) {
 	if err != nil {
 		log.Printf("bluetooth: left and right: %s", plainError(err))
 	}
+	stayed := r.t.sameConnection(g)
 	if err == nil {
 		r.t.setParts(g, levels)
 	}
@@ -536,7 +587,7 @@ func (r *partsReader) visit(g partsTarget) {
 	halt(nil)
 	sleep()
 	if sent {
-		r.guard(l, g, before)
+		r.guard(l, g, before, stayed)
 	}
 }
 
@@ -894,8 +945,10 @@ func (r *partsReader) tidyAgain(side string) bool {
 	return true
 }
 
-// guard watches the sound connection for a while after a visit.
-func (r *partsReader) guard(l partsLink, g partsTarget, before int) {
+// guard watches the sound connection for a while after a visit, through which
+// the device has stayed connected or not.
+func (r *partsReader) guard(l partsLink, g partsTarget, before int, stayed bool) {
+	connected := true
 	look := func(wait time.Duration) (lost, end bool) {
 		if !sleepFor(r.ctx, wait) {
 			return false, true
@@ -906,7 +959,7 @@ func (r *partsReader) guard(l partsLink, g partsTarget, before int) {
 		if err != nil || !isTrue(objs[dbus.ObjectPath(path.Dir(g.path))]["org.bluez.Adapter1"], "Powered") {
 			return false, true // Bluetooth was turned off
 		}
-		connected := isTrue(objs[dbus.ObjectPath(g.path)][bluezDevice], "Connected") && r.t.sameConnection(g)
+		connected = isTrue(objs[dbus.ObjectPath(g.path)][bluezDevice], "Connected") && r.t.sameConnection(g)
 		return !connected || before > 0 && !r.t.callOn() && soundChannels(objs, g.path) == 0, false
 	}
 	// timers stand still while the phone sleeps, the clock does not
@@ -928,8 +981,7 @@ func (r *partsReader) guard(l partsLink, g partsTarget, before int) {
 			return
 		}
 		if lost {
-			log.Printf("bluetooth: left and right: the sound connection was lost after a visit, no more visits to this device")
-			r.t.lostSound(g)
+			r.t.lostSound(g, stayed && !connected)
 			return
 		}
 		if r.looked != nil {

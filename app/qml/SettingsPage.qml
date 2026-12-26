@@ -15,7 +15,10 @@ Page {
             box.checked = on
     }
     function showNotices(on) { show(notices, on) }
-    function showLeftRight(on) { show(leftRight, on) }
+    function showLeftRight(on, stopped) {
+        show(leftRight, on)
+        leftRight.stopped = !!stopped
+    }
 
     onStatusChanged: {
         if (status === PageStatus.Activating) {
@@ -49,10 +52,12 @@ Page {
             TextSwitch {
                 id: leftRight
                 property bool known: false
+                property bool stopped: false
                 enabled: known && !busy
                 automaticCheck: false
                 text: qsTr("Left and right earbud")
-                description: qsTr("Connects to the earbuds briefly, only when nothing plays, to read each side.")
+                description: stopped ? qsTr("Stopped after problems. Turn it off and on to try again.")
+                                     : qsTr("Connects to the earbuds briefly, only when nothing plays, to read each side.")
                 onClicked: {
                     busy = true
                     app.setLeftRight(!checked, page.showLeftRight)

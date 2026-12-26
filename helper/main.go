@@ -169,11 +169,14 @@ func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
 
 // LeftRight is the switch for reading left and right of earbuds (btparts.go).
 func (a api) LeftRight() (string, *dbus.Error) {
-	return a.bluetooth("LeftRight", func() interface{} { return setReply{OK: true, On: a.h.bt.leftRightOn()} })
+	return a.bluetooth("LeftRight", func() interface{} { return a.h.bt.leftRightReply() })
 }
 
 func (a api) SetLeftRight(on bool) (string, *dbus.Error) {
-	return a.bluetooth("SetLeftRight", func() interface{} { return setReply{OK: true, On: a.h.bt.setLeftRight(on)} })
+	return a.bluetooth("SetLeftRight", func() interface{} {
+		a.h.bt.setLeftRight(on)
+		return a.h.bt.leftRightReply()
+	})
 }
 
 // BluetoothParts is what was read of one connected device, for the system's

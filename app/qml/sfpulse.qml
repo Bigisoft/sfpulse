@@ -443,12 +443,12 @@ ApplicationWindow {
         })
     }
 
-    // the switch for reading left and right of earbuds, in the same way
+    // the switch for reading left and right of earbuds, in the same way; done(on, stopped)
     function leftRight(done) {
-        call("LeftRight", [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+        call("LeftRight", [], function (r) { done(r.ok ? r.on : null, !!r.stopped) }, function () { done(null) })
     }
     function setLeftRight(on, done) {
-        call("SetLeftRight", [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+        call("SetLeftRight", [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null, !!r.stopped) }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(null)
         })

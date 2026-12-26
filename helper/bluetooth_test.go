@@ -397,6 +397,9 @@ func (b *btTest) list() string {
 		if !r.Connected {
 			s += fmt.Sprintf(" %d s ago", r.Ago)
 		}
+		if r.Note != "" {
+			s += " " + r.Note
+		}
 		out = append(out, s)
 	}
 	return strings.Join(out, " | ")

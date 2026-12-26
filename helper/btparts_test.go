@@ -455,29 +455,94 @@ func TestPartsNotWhileBluetoothIsBusy(t *testing.T) {
 	}
 }
 
-func TestPartsLostSoundEndsItForGood(t *testing.T) {
-	for what, lose := range map[string]func(p *partsTest){
-		"disconnected":  func(p *partsTest) { p.f.set(padPath, bluezDevice, "Connected", false) },
-		"came back":     func(p *partsTest) { p.disconnect(); p.connect() },
-		"sound channel": func(p *partsTest) { p.f.mu.Lock(); delete(p.f.objs, padPath+"/fd0"); p.f.mu.Unlock() },
-	} {
+func TestPartsLostInAVisitEndsItForGood(t *testing.T) {
+	gone := func(p *partsTest) { p.disconnect(); p.f.set(padPath, bluezDevice, "Connected", false) }
+	for what, at := range map[string]string{"search": "hci0 StartDiscovery", "visit": "char0002 StartNotify"} {
 		p := newPartsTest(t)
-		p.f.on["hci0 RemoveDevice"] = func() error { lose(p); return nil }
+		p.f.on[at] = func() error { gone(p); return nil }
 		p.pass(30)
 		if p.reads().Stop != "lost" {
 			t.Errorf("%s: %+v", what, p.reads())
 		}
-		p.wantCalls(what, p.pass(9000), "")
 	}
+	// still connected but without its sound channel: not put away
 	p := newPartsTest(t)
 	p.f.on["hci0 RemoveDevice"] = func() error {
-		p.f.set(budsAdapter, "org.bluez.Adapter1", "Powered", false)
-		p.f.set(padPath, bluezDevice, "Connected", false)
+		p.f.mu.Lock()
+		delete(p.f.objs, padPath+"/fd0")
+		p.f.mu.Unlock()
 		return nil
 	}
 	p.pass(30)
-	if p.reads().Stop != "" {
-		t.Error("Bluetooth turned off is no loss")
+	if p.reads().Stop != "lost" {
+		t.Errorf("sound channel: %+v", p.reads())
+	}
+	p.wantCalls("no more visits", p.pass(90000), "")
+}
+
+// putAway has the earbuds disconnect soon after a visit, and connects them again.
+func (p *partsTest) putAway() {
+	once := sync.OnceFunc(func() { p.f.set(padPath, bluezDevice, "Connected", false); p.disconnect() })
+	p.r.looked = once
+	p.pass(700)
+	p.r.looked = nil
+	p.f.set(padPath, bluezDevice, "Connected", true)
+	p.connect()
+	p.level(100)
+}
+
+func TestPartsPutAwayAfterAVisit(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.guard = 100 * time.Millisecond
+	p.putAway()
+	if r := p.reads(); r.Stop != "" || r.Lost != 1 {
+		t.Fatalf("the first time is a pause: %+v", r)
+	}
+	p.wantCalls("not on that day", p.pass(80000), "")
+	p.wantList("and it says so", "Pad 100% paused")
+	if p.leftRightReply().Stopped {
+		t.Error("a pause is no stop")
+	}
+	p.restart(p.file, map[string]btFacts{padPath: facts(true)}, map[string]btLevels{padPath: {Level: pct(100)}})
+	p.reader()
+	p.r.limits.guard = 100 * time.Millisecond
+	p.wantCalls("also after a restart", p.pass(100), "")
+	p.clock += 7000
+	p.putAway()
+	if p.reads().Stop != "lost" {
+		t.Fatalf("the second time ends it: %+v", p.reads())
+	}
+	p.wantCalls("for good", p.pass(200000), "")
+	p.wantList("and it says so", "Pad 100% stopped")
+	if !p.leftRightReply().Stopped {
+		t.Error("the settings do not know")
+	}
+	p.setLeftRight(false)
+	p.wantList("switched off: nothing to say", "Pad 100%")
+	p.setLeftRight(true)
+	if p.leftRightReply().Stopped || p.pass(100) == "" {
+		t.Error("the switch gives a new chance")
+	}
+}
+
+func TestPartsPauseWithTheClockSetBack(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.guard = 100 * time.Millisecond
+	p.putAway()
+	p.clock -= 10 * 86400
+	p.pass(100)
+	if p.pass(90000) == "" {
+		t.Error("paused for more than a day")
+	}
+}
+
+func TestPartsOtherDevicesSayNothing(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.set(padPath, bluezDevice, "UUIDs", []string{"00001124-0000-1000-8000-00805f9b34fb"})
+	p.pass(30)
+	p.wantList("a keyboard", "Pad 100%")
+	if p.leftRightReply().Stopped {
+		t.Error("nothing was stopped")
 	}
 }
 
@@ -698,5 +763,18 @@ func TestPlainErrorsNameNoDevice(t *testing.T) {
 	err := dbus.Error{Name: "org.bluez.Error.Failed", Body: []interface{}{"/org/bluez/hci0/dev_00_00"}}
 	if got := plainError(err); got != "org.bluez.Error.Failed" {
 		t.Error(got)
+	}
+}
+
+func TestPartsBluetoothOffIsNoLoss(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["hci0 RemoveDevice"] = func() error {
+		p.f.set(budsAdapter, "org.bluez.Adapter1", "Powered", false)
+		p.f.set(padPath, bluezDevice, "Connected", false)
+		return nil
+	}
+	p.pass(30)
+	if r := p.reads(); r.Stop != "" || r.Lost != 0 {
+		t.Errorf("%+v", r)
 	}
 }

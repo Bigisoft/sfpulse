@@ -240,7 +240,9 @@ TabItem {
                     model: app.btDevices
                     DetailItem {
                         label: modelData.name
-                        value: modelData.connected ? modelData.text
+                        value: modelData.note === "stopped" ? qsTr("%1, left/right stopped").arg(modelData.text)
+                             : modelData.note === "paused" ? qsTr("%1, left/right paused").arg(modelData.text)
+                             : modelData.connected ? modelData.text
                                                    : qsTr("%1, %2").arg(modelData.text).arg(app.ago(modelData.ago))
                     }
                 }
