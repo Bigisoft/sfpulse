@@ -62,6 +62,11 @@ type helper struct {
 	hlth  *healthStore
 	bt    *btTracker
 	night *nightTracker
+	drain *drainWatch
+	notes *noteBox
+	found []note // warnings of this minute
+
+	remind *reminder
 }
 
 // ---------- D-Bus API ----------
@@ -120,6 +125,21 @@ func (a api) WakeApp(id string) (string, *dbus.Error) {
 	if err := a.h.sleep.wake(id[2:]); err != nil {
 		return errJSON(err.Error()), nil
 	}
+	go a.h.remind.refresh()
+	return `{"ok":true}`, nil
+}
+
+// WakeReminded is WakeApp for the button of the reminder (reminder.go). The
+// home screen does not show what came back, so the reminder tells a failure.
+func (a api) WakeReminded(id string) (string, *dbus.Error) {
+	if !strings.HasPrefix(id, "a:") || !pkgRe.MatchString(id[2:]) {
+		return errJSON("unknown app"), nil
+	}
+	if err := a.h.sleep.wake(id[2:]); err != nil {
+		go a.h.remind.wakeFailed(id[2:], err.Error())
+		return errJSON(err.Error()), nil
+	}
+	go a.h.remind.refresh()
 	return `{"ok":true}`, nil
 }
 
@@ -155,25 +175,25 @@ func (a api) BatteryHealth() (string, *dbus.Error) {
 
 // BluetoothBattery lists the Bluetooth devices with their battery level.
 func (a api) BluetoothBattery() (string, *dbus.Error) {
-	return a.bluetooth("BluetoothBattery", func() interface{} { return a.h.bt.reply() })
+	return a.unlocked("BluetoothBattery", func() interface{} { return a.h.bt.reply() })
 }
 
 // BluetoothNotices is the switch for the notices about Bluetooth devices.
 func (a api) BluetoothNotices() (string, *dbus.Error) {
-	return a.bluetooth("BluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.noticesOn()} })
+	return a.unlocked("BluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.noticesOn()} })
 }
 
 func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
-	return a.bluetooth("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
+	return a.unlocked("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
 }
 
 // LeftRight is the switch for reading left and right of earbuds (btparts.go).
 func (a api) LeftRight() (string, *dbus.Error) {
-	return a.bluetooth("LeftRight", func() interface{} { return a.h.bt.leftRightReply() })
+	return a.unlocked("LeftRight", func() interface{} { return a.h.bt.leftRightReply() })
 }
 
 func (a api) SetLeftRight(on bool) (string, *dbus.Error) {
-	return a.bluetooth("SetLeftRight", func() interface{} {
+	return a.unlocked("SetLeftRight", func() interface{} {
 		a.h.bt.setLeftRight(on)
 		return a.h.bt.leftRightReply()
 	})
@@ -182,11 +202,29 @@ func (a api) SetLeftRight(on bool) (string, *dbus.Error) {
 // BluetoothParts is what was read of one connected device, for the system's
 // Bluetooth page.
 func (a api) BluetoothParts(address string) (string, *dbus.Error) {
-	return a.bluetooth("BluetoothParts", func() interface{} { return a.h.bt.partsOf(address) })
+	return a.unlocked("BluetoothParts", func() interface{} { return a.h.bt.partsOf(address) })
 }
 
-// bluetooth is guard without the helper lock: the tracker has its own.
-func (a api) bluetooth(name string, f func() interface{}) (res string, derr *dbus.Error) {
+// DrainWarnings is the switch for the warnings about unusual drain (drain.go).
+func (a api) DrainWarnings() (string, *dbus.Error) {
+	return a.unlocked("DrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.on()} })
+}
+
+func (a api) SetDrainWarnings(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetDrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.setOn(on)} })
+}
+
+// SleepReminders is the switch for the reminders of sleeping apps (reminder.go).
+func (a api) SleepReminders() (string, *dbus.Error) {
+	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on()} })
+}
+
+func (a api) SetSleepReminders(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on)} })
+}
+
+// unlocked is guard without the helper lock, for parts that have their own.
+func (a api) unlocked(name string, f func() interface{}) (res string, derr *dbus.Error) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("%s: panic: %v", name, r)
@@ -296,7 +334,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
-	go serveNotices(c, h.bt)
+	go serveNotices(c, h.bt, h.notes, h.remind)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -386,12 +424,15 @@ func main() {
 		hlth:  newHealthStore(),
 		bt:    newBtTracker(btFile),
 		night: newNightTracker(nightFile),
+		drain: newDrainWatch(drainFile),
+		notes: newNoteBox(),
 	}
 	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)
 	h.boot.ensure() // warm up: the first package manager query is slow
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
+	h.remind = newReminder(h.sleep)
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
 	parts := newPartsReader(h.bt)
@@ -444,6 +485,7 @@ func main() {
 			h.mu.Unlock()
 			parts.stop()
 			h.bt.stop()
+			h.remind.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return
 		case <-fast.C:
@@ -458,6 +500,8 @@ func main() {
 			h.bat.sampleCurrent(st, cur, online)
 			if n%4 == 0 {
 				h.minute(b)
+				h.showFound(b)
+				h.remindSleeping(time.Now().Unix())
 			}
 			h.mu.Unlock()
 		}

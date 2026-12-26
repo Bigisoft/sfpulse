@@ -1,31 +1,14 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
-// Pulse's own settings. The Bluetooth switches are kept by the Pulse service;
-// they always show what the service reports.
+// Pulse's own settings. The switches for the notices are kept by the Pulse
+// service, which shows them (ServiceSwitch.qml).
 Page {
     id: page
 
     property var updateChecks    // the ConfigurationValue of the main window
 
-    function show(box, on) {
-        box.known = on !== null
-        box.busy = false
-        if (on !== null)
-            box.checked = on
-    }
-    function showNotices(on) { show(notices, on) }
-    function showLeftRight(on, stopped) {
-        show(leftRight, on)
-        leftRight.stopped = !!stopped
-    }
-
-    onStatusChanged: {
-        if (status === PageStatus.Activating) {
-            app.bluetoothNotices(showNotices)
-            app.leftRight(showLeftRight)
-        }
-    }
+    onStatusChanged: if (status === PageStatus.Activating) { bluetooth.load(); leftRight.load(); drain.load(); asleep.load() }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -37,37 +20,36 @@ Page {
 
             PageHeader { title: qsTr("Settings") }
 
-            TextSwitch {
-                id: notices
-                property bool known: false
-                enabled: known && !busy
-                automaticCheck: false
+            ServiceSwitch {
+                id: bluetooth
+                name: "BluetoothNotices"
                 text: qsTr("Bluetooth battery notices")
-                description: qsTr("Shows the battery level when a Bluetooth device connects, and a notice when it is down to 20% and 10%.")
-                onClicked: {
-                    busy = true
-                    app.setBluetoothNotices(!checked, page.showNotices)
-                }
+                description: qsTr("Tells the level when a device connects, and at 20% and 10%.")
             }
-            TextSwitch {
+            ServiceSwitch {
                 id: leftRight
-                property bool known: false
-                property bool stopped: false
-                enabled: known && !busy
-                automaticCheck: false
+                name: "LeftRight"
                 text: qsTr("Left and right earbud")
                 description: stopped ? qsTr("Stopped after problems. Turn it off and on to try again.")
-                                     : qsTr("Connects to the earbuds briefly, only when nothing plays, to read each side.")
-                onClicked: {
-                    busy = true
-                    app.setLeftRight(!checked, page.showLeftRight)
-                }
+                                     : qsTr("Connects to the earbuds briefly, only when nothing plays.")
+            }
+            ServiceSwitch {
+                id: drain
+                name: "DrainWarnings"
+                text: qsTr("Drain warnings")
+                description: qsTr("When an app or the battery drain is unusual with the screen off.")
+            }
+            ServiceSwitch {
+                id: asleep
+                name: "SleepReminders"
+                text: qsTr("Reminders of sleeping apps")
+                description: qsTr("Once, when an app you stopped has been asleep for a day.")
             }
             TextSwitch {
                 automaticCheck: false
                 checked: !!page.updateChecks && page.updateChecks.value !== false
                 text: qsTr("Check for updates")
-                description: qsTr("Asks GitHub once a day whether a newer version is out. This switch counts for all add-ons that check this way.")
+                description: qsTr("Asks GitHub once a day, for all add-ons that check this way.")
                 onClicked: page.updateChecks.value = !checked
             }
         }

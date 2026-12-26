@@ -85,12 +85,17 @@ func TestStopAgainResetsTheBackOff(t *testing.T) {
 	m := asleepWith(t, f, nil, pkg)
 	m.store.Asleep[pkg].GaveUp, m.store.Asleep[pkg].Reason = true, "autofill"
 	m.store.Asleep[pkg].Restarts = []int64{1, 2}
+	m.store.Asleep[pkg].Since, m.store.Asleep[pkg].Remind = "2026-01-01T08:00:00Z", remindDone
 	if err := m.put([]string{pkg}); err != nil {
 		t.Fatal(err)
 	}
 	e := m.store.Asleep[pkg]
 	if e.GaveUp || e.Reason != "" || len(e.Restarts) != 0 {
 		t.Fatalf("stopping it again in Pulse tries again from the start: %+v", e)
+	}
+	// it was running in between, so its sleep and the reminder start anew
+	if since, err := time.Parse(time.RFC3339, e.Since); err != nil || time.Since(since) > time.Minute || e.Remind != "" {
+		t.Fatalf("not asleep anew: %+v", e)
 	}
 }
 

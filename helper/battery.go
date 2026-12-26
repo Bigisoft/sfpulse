@@ -560,6 +560,9 @@ func (h *helper) minute(b batReading) {
 	}()
 
 	charging := onCharger(b.status, b.online)
+	if charging {
+		h.drain.minute(drainMinute{now: now, charging: true})
+	}
 	if hadPrev {
 		cpu := map[string]float64{}
 		android := live[idAndroidSys]
@@ -615,6 +618,7 @@ func (h *helper) minute(b batReading) {
 	s.Slept += suspended
 	s.SleepFails += fails
 	r.pushRecent(now, q, wallDt)
+	h.watchDrain(now, wallDt, screenSecs, q, lastPct-b.pct, b, groupTicks)
 	if standbyQ > 0 || offSecs > 0 {
 		c := s.cons(idStandby, ix.meta(idStandby))
 		c.Mah += standbyQ
