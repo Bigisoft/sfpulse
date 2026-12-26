@@ -1354,3 +1354,25 @@ func TestPartsFoundAnewElsewhereOrNotAtAll(t *testing.T) {
 		}
 	}
 }
+
+// A car connected for calls only has no music channel. It must not keep the
+// earbuds, which come after it, from being read.
+func TestPartsADeviceWithoutAChannelBlocksNoOther(t *testing.T) {
+	const car = "/org/bluez/hci0/dev_00"
+	p := newPartsTest(t)
+	d := device("Some Car", "Connected", "Paired", "ServicesResolved")
+	d[bluezDevice]["UUIDs"] = v([]string{sinkUUID})
+	p.f.mu.Lock()
+	p.f.objs[car] = d
+	p.f.mu.Unlock()
+	name, addr, yes := "Some Car", "00:00:5E:00:53:02", true
+	p.device(car, btFacts{addr: &addr, name: &name, paired: &yes, connected: &yes})
+	p.wantCalls("the earbuds are read", p.pass(30), wholeVisit)
+	if r := p.st.Devices[addr]; r != nil && r.Reader != nil {
+		t.Errorf("the car: %+v", *r.Reader)
+	}
+	if !p.reads().OK {
+		t.Errorf("the earbuds: %+v", p.reads())
+	}
+	p.wantCalls("then nothing for an hour", p.pass(300), "")
+}
