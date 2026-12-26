@@ -37,6 +37,9 @@ install -D -m 755 %{_sourcedir}/sfpulse-boot-guard.sh \
     %{buildroot}/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 # puts Background use on the system Settings page of an Android app
 install -D -m 755 %{_sourcedir}/sfpulse-settings-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-settings-page
+# puts the battery level into the system's lists of Bluetooth devices
+install -D -m 755 %{_sourcedir}/sfpulse-bluetooth-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-bluetooth-page
+install -D -m 644 %{_sourcedir}/sfpulse-page-block.sh %{buildroot}/usr/libexec/%{name}/sfpulse-page-block.sh
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
@@ -81,12 +84,16 @@ fi
 # Background use on the Settings page of an Android app: after our own install
 # or update, and after every package that brings files under the Settings pages
 # (an update of that page puts the original back). A page that does not fit is
-# left alone. Nothing is restarted.
+# left alone. Nothing is restarted. The same for the battery level in the lists
+# of Bluetooth devices, which are Settings pages or the Sailfish.Bluetooth
+# component.
 %posttrans
 /usr/libexec/%{name}/sfpulse-settings-page apply >/dev/null 2>&1 || :
+/usr/libexec/%{name}/sfpulse-bluetooth-page apply >/dev/null 2>&1 || :
 
-%transfiletriggerin -- /usr/share/jolla-settings/pages
+%transfiletriggerin -- /usr/share/jolla-settings/pages /usr/lib64/qt5/qml/Sailfish/Bluetooth /usr/lib/qt5/qml/Sailfish/Bluetooth
 /usr/libexec/%{name}/sfpulse-settings-page apply </dev/null >/dev/null 2>&1 || :
+/usr/libexec/%{name}/sfpulse-bluetooth-page apply </dev/null >/dev/null 2>&1 || :
 
 %preun
 # taken out on every change of version, not only on removal: a version that
@@ -94,6 +101,9 @@ fi
 # to 1.6) leaves the original page
 if [ -x /usr/libexec/%{name}/sfpulse-settings-page ]; then
     /usr/libexec/%{name}/sfpulse-settings-page restore >/dev/null 2>&1 || :
+fi
+if [ -x /usr/libexec/%{name}/sfpulse-bluetooth-page ]; then
+    /usr/libexec/%{name}/sfpulse-bluetooth-page restore >/dev/null 2>&1 || :
 fi
 if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
@@ -127,6 +137,8 @@ fi
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
 /usr/libexec/%{name}/sfpulse-settings-page
+/usr/libexec/%{name}/sfpulse-bluetooth-page
+/usr/libexec/%{name}/sfpulse-page-block.sh
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate

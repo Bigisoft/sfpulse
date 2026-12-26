@@ -33,7 +33,7 @@ jobs:
           set -o pipefail
           # the phone's shell tools are BusyBox: the scripts once more with those
           mkdir "$RUNNER_TEMP/busybox" && busybox --install -s "$RUNNER_TEMP/busybox"
-          PATH="$RUNNER_TEMP/busybox:$PATH" "$(command -v go)" test -count=1 -v -run 'SettingsPage|Background|Asleep|Sleep|Wake|Removal' . | grep -E '^(---|ok|FAIL|PASS)'
+          PATH="$RUNNER_TEMP/busybox:$PATH" "$(command -v go)" test -count=1 -v -run 'SettingsPage|BluetoothPage|Background|Asleep|Sleep|Wake|Removal' . | grep -E '^(---|ok|FAIL|PASS)'
       - name: Build the helper
         run: |
           mkdir -p src/qml
@@ -41,7 +41,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o ../src/sfpulse .
       - name: Collect files
         run: |
-          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh helper/sfpulse-settings-page.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
+          cp helper/sfpulse.service helper/sfpulse-boot-guard.sh helper/sfpulse-settings-page.sh helper/sfpulse-bluetooth-page.sh helper/sfpulse-page-block.sh app/sfpulse.desktop app/icon.png app/icon-m-thermometer-*.png src/ && cp update/* src/
           cp app/qml/*.qml src/qml/
       - name: Build the RPM
         run: |
