@@ -108,6 +108,19 @@ Page {
                 }
             }
 
+            Column {
+                width: parent.width
+                visible: !!page.n && page.n.loads.length > 0
+                SectionHeader { text: qsTr("Most data meanwhile") }
+                Repeater {
+                    model: page.n ? page.n.loads : []
+                    DetailItem {
+                        label: app.plain(modelData.name)
+                        value: app.dataText(modelData.bytes)
+                    }
+                }
+            }
+
             SectionHeader { visible: page.bars.length > 1; text: qsTr("Nights, battery used per hour") }
             Row {
                 x: Theme.horizontalPageMargin

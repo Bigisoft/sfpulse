@@ -67,6 +67,7 @@ type helper struct {
 	found []note // warnings of this minute
 
 	remind *reminder
+	data   *dataWatch
 }
 
 // ---------- D-Bus API ----------
@@ -109,6 +110,11 @@ func (a api) History() (string, *dbus.Error) {
 // Night is the report of the last night and the nights before (night.go).
 func (a api) Night() (string, *dbus.Error) {
 	return a.guard("Night", func() string { return toJSON(a.h.night.reply(time.Now().Unix())) })
+}
+
+// DataUse is the data per app, today and this month (datawatch.go).
+func (a api) DataUse() (string, *dbus.Error) {
+	return a.guard("DataUse", func() string { return toJSON(a.h.dataReply()) })
 }
 
 // Sleeping lists the Android apps kept asleep.
@@ -402,6 +408,9 @@ func main() {
 		return
 	}
 	detectSessionUser()
+	if len(os.Args) > 1 && os.Args[1] == "data-check" {
+		os.Exit(dataCheck(os.Args[2:]))
+	}
 	ix := newAppIndex()
 	if len(os.Args) > 1 && os.Args[1] == "bench" {
 		// Measures the cost of the once-a-minute process scan; changes nothing.
@@ -433,6 +442,7 @@ func main() {
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
 	h.remind = newReminder(h.sleep)
+	h.data = newDataWatch()
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
 	parts := newPartsReader(h.bt)
@@ -481,6 +491,10 @@ func main() {
 			h.mu.Unlock()
 			e := readEdge(time.Now().Unix())
 			h.mu.Lock()
+			h.stopData()
+			if r := h.night.st.Cur; r != nil {
+				r.Loads = h.loads(r.Data)
+			}
 			h.night.stop(e, h.busiest)
 			h.mu.Unlock()
 			parts.stop()
