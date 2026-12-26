@@ -108,6 +108,20 @@ func (l btLevels) lowest() (level int, side string, ok bool) {
 	return 0, "", false
 }
 
+// highest is the best level of the device, without the case; -1 for none.
+func (l btLevels) highest() int {
+	h := -1
+	for _, v := range []*int{l.Left, l.Right} {
+		if v != nil && *v > h {
+			h = *v
+		}
+	}
+	if h < 0 && l.Level != nil {
+		h = *l.Level
+	}
+	return h
+}
+
 // btNotifier shows the notices in the user's session. Both calls fail while
 // there is no session.
 type btNotifier interface {
@@ -146,6 +160,7 @@ type btDevice struct {
 	since      int64    // when it connected
 	waiting    bool     // its connect banner is still due
 	turn       int      // counts its connections
+	known      bool     // has had a level in this connection
 	levels     btLevels // what counts now: parts while they are fresh, else single
 	single     btLevels // from BlueZ
 	parts      btLevels // from btparts.go
@@ -362,7 +377,7 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 		d.connected = *f.connected
 		d.levels, d.single, d.parts = btLevels{}, btLevels{}, btLevels{}
 		t.turns++
-		d.turn = t.turns
+		d.turn, d.known = t.turns, false
 		d.waiting = d.connected && live
 		d.since = t.now()
 		if live || !d.connected {
@@ -407,6 +422,15 @@ func (t *btTracker) remember(d *btDevice) {
 		return
 	}
 	r := t.record(d)
+	if !d.known {
+		// more than when it was last here: it was charged, so a side may warn
+		// again. The one value alone cannot tell that later on.
+		d.known = true
+		if r.WarnedParts != 0 && r.Levels != nil && d.levels.highest() > r.Levels.highest()+10 {
+			r.WarnedParts = 0
+			t.dirty = true
+		}
+	}
 	if r.Levels == nil || r.Levels.text() != d.levels.text() {
 		l := d.levels
 		r.Levels, r.Seen = &l, t.now()

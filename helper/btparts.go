@@ -39,6 +39,7 @@ const (
 	partsRetry  = 600  // seconds after a visit without a result, also across connections
 	partsFresh  = partsEvery + 300
 	partsBusy   = 60 // seconds until the next look when there was sound
+	partsTidy   = 60 // seconds until the next try to end a link that is left
 	partsTries  = 3
 )
 
@@ -57,7 +58,7 @@ var partsLimits = partsTimes{
 	caseReport: 2 * time.Second,
 	settle:     2 * time.Second,
 	guard:      2 * time.Minute,
-	guardPoll:  10 * time.Second,
+	guardPoll:  5 * time.Second,
 	cleanup:    5 * time.Second,
 }
 
@@ -98,6 +99,7 @@ var (
 	errNotNow   = errors.New("Bluetooth is busy or off")
 	errOther    = errors.New("not a device that tells left and right")
 	errSameName = errors.New("more than one device of that name")
+	errGone     = errors.New("the device has disconnected")
 	errNotFound = errors.New("its low energy side did not show up")
 	errMismatch = errors.New("the levels do not fit the one the phone knows")
 )
@@ -287,7 +289,7 @@ func (t *btTracker) endVisit(g partsTarget, err error) {
 		switch {
 		case err == nil:
 			v.OK, v.Fails = true, 0
-		case errors.Is(err, errSound), errors.Is(err, errOff), errors.Is(err, errNotNow):
+		case errors.Is(err, errSound), errors.Is(err, errOff), errors.Is(err, errNotNow), errors.Is(err, errGone):
 		case errors.Is(err, errOther):
 			v.Stop = "other"
 		default:
@@ -393,8 +395,11 @@ type partsReader struct {
 	watch func(ctx context.Context, stop func(error))
 	awake func() func() // keeps the phone from sleeping until the result is called
 
-	quiet int   // looks in a row without sound
-	next  int64 // no look before
+	quiet  int    // looks in a row without sound
+	next   int64  // no look before
+	tidyAt int64  // no try before to end a link that is left
+	mute   bool   // that the sound state cannot be read has been logged
+	looked func() // for the tests: after each look of the guard
 
 	ctx    context.Context
 	cancel context.CancelCauseFunc
@@ -448,7 +453,13 @@ func (r *partsReader) step() {
 		return
 	}
 	if side := r.t.leftover(); side != "" {
+		r.t.expireParts()
+		now := r.t.now()
+		if now < r.tidyAt && r.tidyAt-now <= partsTidy {
+			return
+		}
 		if !r.tidyAgain(side) {
+			r.tidyAt = now + partsTidy
 			return // no new visit before the last one is over
 		}
 	}
@@ -462,7 +473,16 @@ func (r *partsReader) step() {
 	if now < r.next && r.next-now <= partsBusy {
 		return
 	}
-	if r.t.callOn() || r.silent(r.ctx) != nil {
+	err := errSound
+	if !r.t.callOn() {
+		err = r.silent(r.ctx)
+	}
+	if unknown := err != nil && !errors.Is(err, errSound); unknown != r.mute && r.ctx.Err() == nil {
+		if r.mute = unknown; unknown {
+			log.Printf("bluetooth: left and right: no visits, the sound state cannot be read: %v", err)
+		}
+	}
+	if err != nil {
 		r.quiet, r.next = 0, now+partsBusy
 		return
 	}
@@ -501,13 +521,13 @@ func (r *partsReader) visit(g partsTarget) {
 		return
 	}
 	defer l.close()
-	before, touched := 0, false
-	levels, err := r.read(ctx, l, g, &before, &touched)
+	before, sent := 0, false
+	levels, err := r.read(ctx, l, g, &before, &sent)
 	if why := context.Cause(ctx); why != nil && err != nil {
 		err = why
 	}
 	if err != nil {
-		log.Printf("bluetooth: left and right: %v", err)
+		log.Printf("bluetooth: left and right: %s", plainError(err))
 	}
 	if err == nil {
 		r.t.setParts(g, levels)
@@ -515,14 +535,14 @@ func (r *partsReader) visit(g partsTarget) {
 	r.t.endVisit(g, err)
 	halt(nil)
 	sleep()
-	if touched {
+	if sent {
 		r.guard(l, g, before)
 	}
 }
 
 // read is the visit itself. before gets the number of sound channels the
-// device had, touched is set once its low energy side is connected to.
-func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, before *int, touched *bool) (btLevels, error) {
+// device had, sent is set once the radio is used.
+func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, before *int, sent *bool) (btLevels, error) {
 	none := btLevels{}
 	objs, err := l.objects(ctx)
 	if err != nil {
@@ -537,15 +557,18 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 		return none, errOther
 	}
 	*before = soundChannels(objs, g.path)
-	side, err := r.search(ctx, l, objs, adapter, g.path)
+	*sent = true
+	side, err := r.search(ctx, l, objs, adapter, g)
 	if err != nil {
 		return none, err
 	}
 	if err := ctx.Err(); err != nil {
 		return none, err
 	}
+	if !r.t.sameConnection(g) {
+		return none, errGone
+	}
 	r.t.link(g, side)
-	*touched = true
 	defer func() {
 		if r.tidy(l, side) {
 			r.t.unlinked()
@@ -580,7 +603,7 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 }
 
 // search looks for the low energy side of a device for a short time.
-func (r *partsReader) search(ctx context.Context, l partsLink, known btObjects, adapter, dev string) (string, error) {
+func (r *partsReader) search(ctx context.Context, l partsLink, known btObjects, adapter string, g partsTarget) (string, error) {
 	defer func() { // also when starting it seemed to fail
 		c, cancel := context.WithTimeout(context.Background(), r.limits.cleanup)
 		defer cancel()
@@ -599,11 +622,14 @@ func (r *partsReader) search(ctx context.Context, l partsLink, known btObjects, 
 		if !sleepFor(ctx, r.limits.poll) {
 			return "", ctx.Err()
 		}
+		if !r.t.sameConnection(g) {
+			return "", errGone
+		}
 		objs, err := l.objects(ctx)
 		if err != nil {
 			return "", err
 		}
-		found, err := otherSide(objs, known, dev)
+		found, err := otherSide(objs, known, g.path)
 		if err != nil {
 			return "", err
 		}
@@ -781,47 +807,76 @@ func plausible(l btLevels, single *int) bool {
 	if !ok || single == nil {
 		return ok
 	}
-	high := low
-	for _, v := range []*int{l.Left, l.Right} {
-		if v != nil && *v > high {
-			high = *v
-		}
-	}
-	return *single >= low-20 && *single <= high+20
+	return *single >= low-20 && *single <= l.highest()+20
 }
 
-// tidy disconnects the low energy side and has BlueZ forget it. It does so
-// also after the visit was ended. A device the user has paired is left alone.
+// plainError is an error for the log; the text of one from the bus could name
+// a device.
+func plainError(err error) string {
+	var e dbus.Error
+	if errors.As(err, &e) {
+		return e.Name
+	}
+	return err.Error()
+}
+
+// leftSide finds the low energy side again, also when its adapter has got
+// another number. It is only known to be gone when a working adapter does not
+// have it: while Bluetooth is off or starting BlueZ keeps it out of sight or
+// refuses to remove it.
+func leftSide(objs btObjects, side string) (now string, gone, off bool) {
+	off = true
+	for p, ifaces := range objs {
+		if a, ok := ifaces["org.bluez.Adapter1"]; ok && isTrue(a, "Powered") {
+			off = false
+		}
+		if d, ok := ifaces[bluezDevice]; ok && path.Base(string(p)) == path.Base(side) {
+			if isTrue(d, "Paired") {
+				return "", true, false // the user's own now
+			}
+			now = string(p)
+		}
+	}
+	if now != "" {
+		return now, false, !isTrue(objs[dbus.ObjectPath(path.Dir(now))]["org.bluez.Adapter1"], "Powered")
+	}
+	return "", !off, off
+}
+
+// tidy disconnects the low energy side and has BlueZ forget it, also after
+// the visit was ended. It tells whether that is done. A device the user has
+// paired is left alone.
 func (r *partsReader) tidy(l partsLink, side string) bool {
 	within := func(f func(ctx context.Context)) {
 		ctx, cancel := context.WithTimeout(context.Background(), r.limits.cleanup)
 		defer cancel()
 		f(ctx)
 	}
-	gone := false
-	look := func(ctx context.Context) (there bool) {
+	var gone, off bool
+	look := func(ctx context.Context) (string, bool) {
 		objs, err := l.objects(ctx)
 		if err != nil {
-			return false
+			return "", false
 		}
-		d, ok := objs[dbus.ObjectPath(side)][bluezDevice]
-		gone = !ok || isTrue(d, "Paired")
-		return !gone
+		var now string
+		now, gone, off = leftSide(objs, side)
+		return now, true
 	}
+	at, known := "", false
+	within(func(ctx context.Context) { at, known = look(ctx) })
+	if !known {
+		at = side // no answer: the link must end all the same
+	}
+	if at == "" || off {
+		return gone
+	}
+	within(func(ctx context.Context) { _ = l.call(ctx, at, bluezDevice+".Disconnect") })
 	within(func(ctx context.Context) {
-		if look(ctx) {
-			_ = l.call(ctx, side, bluezDevice+".Disconnect")
-		}
-	})
-	within(func(ctx context.Context) {
-		if !gone && look(ctx) {
-			_ = l.call(ctx, path.Dir(side), "org.bluez.Adapter1.RemoveDevice", dbus.ObjectPath(side))
+		if at, known = look(ctx); known && at != "" && !off {
+			_ = l.call(ctx, path.Dir(at), "org.bluez.Adapter1.RemoveDevice", dbus.ObjectPath(at))
 			look(ctx)
 		}
 	})
-	if !gone {
-		log.Printf("bluetooth: left and right: the link is not gone yet, trying again")
-	}
 	return gone
 }
 
@@ -841,22 +896,44 @@ func (r *partsReader) tidyAgain(side string) bool {
 
 // guard watches the sound connection for a while after a visit.
 func (r *partsReader) guard(l partsLink, g partsTarget, before int) {
-	wait := r.limits.settle
-	for end := time.Now().Add(r.limits.guard); time.Now().Before(end); wait = r.limits.guardPoll {
+	look := func(wait time.Duration) (lost, end bool) {
 		if !sleepFor(r.ctx, wait) {
-			return
+			return false, true
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, r.limits.cleanup)
+		defer cancel()
 		objs, err := l.objects(ctx)
-		cancel()
 		if err != nil || !isTrue(objs[dbus.ObjectPath(path.Dir(g.path))]["org.bluez.Adapter1"], "Powered") {
-			return // Bluetooth was turned off
+			return false, true // Bluetooth was turned off
 		}
 		connected := isTrue(objs[dbus.ObjectPath(g.path)][bluezDevice], "Connected") && r.t.sameConnection(g)
-		if !connected || before > 0 && !r.t.callOn() && soundChannels(objs, g.path) == 0 {
+		return !connected || before > 0 && !r.t.callOn() && soundChannels(objs, g.path) == 0, false
+	}
+	// timers stand still while the phone sleeps, the clock does not
+	from, limit := r.t.now(), int64(r.limits.guard/time.Second)
+	inTime := func() bool {
+		past := r.t.now() - from
+		return past >= 0 && past <= limit
+	}
+	wait := r.limits.settle
+	for end := time.Now().Add(r.limits.guard); time.Now().Before(end); wait = r.limits.guardPoll {
+		if side := r.t.leftover(); side != "" && r.tidy(l, side) {
+			r.t.unlinked()
+		}
+		lost, over := look(wait)
+		if lost && inTime() { // once more: Bluetooth may just be turning off
+			lost, over = look(r.limits.settle)
+		}
+		if over || !inTime() {
+			return
+		}
+		if lost {
 			log.Printf("bluetooth: left and right: the sound connection was lost after a visit, no more visits to this device")
 			r.t.lostSound(g)
 			return
+		}
+		if r.looked != nil {
+			r.looked()
 		}
 	}
 }

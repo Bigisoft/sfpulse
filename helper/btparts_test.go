@@ -31,6 +31,7 @@ type fakeBlue struct {
 	reports chan []byte
 	opened  int
 	closed  int
+	deaf    int // so many questions get no answer
 }
 
 func (f *fakeBlue) set(p, iface, key string, x interface{}) {
@@ -69,6 +70,10 @@ func newFakeBlue() *fakeBlue {
 func (f *fakeBlue) objects(ctx context.Context) (btObjects, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.deaf > 0 {
+		f.deaf--
+		return nil, errors.New("no answer")
+	}
 	out := btObjects{}
 	for p, ifaces := range f.objs {
 		out[p] = map[string]map[string]dbus.Variant{}
@@ -103,7 +108,7 @@ func (f *fakeBlue) call(ctx context.Context, p, method string, args ...interface
 		if d := f.objs[sidePath]; d != nil {
 			d[bluezDevice]["Connected"] = v(false)
 		}
-	case "hci0 RemoveDevice":
+	case "hci0 RemoveDevice", "hci1 RemoveDevice":
 		gone := string(args[0].(dbus.ObjectPath))
 		for p := range f.objs {
 			if string(p) == gone || strings.HasPrefix(string(p), gone+"/") {
@@ -581,5 +586,117 @@ func TestReportValue(t *testing.T) {
 	if reportValue(sig(sideChar, map[string]dbus.Variant{"Notifying": v(true)}), sideChar) != nil ||
 		reportValue(sig(sidePath, map[string]dbus.Variant{"Value": v([]byte{1})}), sideChar) != nil {
 		t.Error("not a report")
+	}
+}
+
+func TestPartsGuardEndsWithTheRealTime(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.guard = 200 * time.Millisecond
+	first := true
+	p.r.looked = func() { // once in the guard
+		if first {
+			first = false
+			p.clock += 7200 // the phone slept: its timers stood still
+			p.f.set(padPath, bluezDevice, "Connected", false)
+		}
+	}
+	p.pass(30)
+	if p.reads().Stop != "" {
+		t.Errorf("put away two hours later: %+v", p.reads())
+	}
+}
+
+func TestPartsWarnAgainAfterACharge(t *testing.T) {
+	p := newPartsTest(t)
+	report := func(left, right byte) {
+		p.f.on["char0002 StartNotify"] = func() error { p.f.reports <- []byte{0xAA, 2, left, 0, right, 1}; return nil }
+	}
+	p.level(40)
+	report(20, 45)
+	p.pass(30)
+	p.u.shown()
+	p.disconnect()
+	p.connect()
+	p.level(40)
+	report(18, 45)
+	p.pass(700)
+	p.want("only connected again", "banner Pad connected - 40%", "")
+	p.disconnect()
+	p.connect()
+	p.level(100)
+	p.u.shown()
+	p.sound = errSound
+	p.pass(9000)
+	p.level(40)
+	p.sound = nil
+	p.pass(100)
+	p.want("low again after a charge", "popup Pad, left: 18% battery left", "Pad, left: 18% battery left")
+}
+
+func TestPartsTidyWaitsForBluetooth(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["char0002 StartNotify"] = func() error { p.f.set(budsAdapter, "org.bluez.Adapter1", "Powered", false); return nil }
+	if calls := p.pass(30); strings.Contains(calls, "RemoveDevice") {
+		t.Errorf("BlueZ refuses that while Bluetooth is off: %s", calls)
+	}
+	before := p.f.opened
+	for i := 0; i < 8; i++ {
+		p.pass(8)
+	}
+	if n := p.f.opened - before; n > 2 {
+		t.Errorf("%d connections in a minute", n)
+	}
+	if p.leftover() == "" {
+		t.Error("forgotten")
+	}
+	p.f.mu.Lock()
+	adapter := p.f.objs[budsAdapter]
+	delete(p.f.objs, budsAdapter) // starting up: BlueZ is there, its adapter not yet
+	side := p.f.objs[sidePath]
+	delete(p.f.objs, sidePath)
+	p.f.mu.Unlock()
+	p.pass(100)
+	if p.leftover() == "" {
+		t.Error("forgotten without an adapter")
+	}
+	p.f.mu.Lock()
+	adapter["org.bluez.Adapter1"]["Powered"] = v(true)
+	p.f.objs["/org/bluez/hci1"] = adapter // it may come back under another number
+	p.f.objs["/org/bluez/hci1/dev_side"] = side
+	p.f.mu.Unlock()
+	if calls := p.pass(100); !strings.Contains(calls, "hci1 RemoveDevice") || p.leftover() != "" {
+		t.Errorf("not removed: %s", calls)
+	}
+}
+
+func TestPartsSoundLostDuringTheSearch(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["hci0 StartDiscovery"] = func() error {
+		p.disconnect()
+		p.f.set(padPath, bluezDevice, "Connected", false)
+		return nil
+	}
+	if calls := p.pass(30); strings.Contains(calls, "Connect") {
+		t.Errorf("went on without the earbuds: %s", calls)
+	}
+	if p.reads().Stop != "lost" {
+		t.Errorf("%+v", p.reads())
+	}
+}
+
+func TestPartsDisconnectAlsoWhenBlueZIsSlow(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["char0002 StartNotify"] = func() error { p.f.deaf = 2; return errors.New("no answer") }
+	calls := p.pass(30)
+	if !strings.Contains(calls, "dev_side Disconnect") {
+		t.Errorf("still connected: %s", calls)
+	}
+	p.wantClean()
+}
+
+func TestPlainErrorsNameNoDevice(t *testing.T) {
+	err := dbus.Error{Name: "org.bluez.Error.Failed", Body: []interface{}{"/org/bluez/hci0/dev_00_00"}}
+	if got := plainError(err); got != "org.bluez.Error.Failed" {
+		t.Error(got)
 	}
 }
