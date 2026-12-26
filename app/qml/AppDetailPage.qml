@@ -29,7 +29,7 @@ Page {
         running: page.status === PageStatus.Active && Qt.application.active
         onTriggered: page.load()
     }
-    Component.onCompleted: load()
+    Component.onCompleted: { load(); app.refreshData() }
 
     ConfirmBar { id: undoBar; pageActive: page.status === PageStatus.Active }
 
@@ -171,6 +171,14 @@ Page {
                 visible: !page.special
                 label: qsTr("Estimated use")
                 value: page.d ? qsTr("%1 mAh").arg(Math.round(page.d.mah)) : ""
+            }
+
+            SummaryRow {
+                readonly property var use: app.dataFor(page.appId)
+                visible: !!use
+                label: qsTr("Data today")
+                value: use ? app.dataText(app.dataTotal(use.today)) : ""
+                onClicked: app.openDataApp(page.appId)
             }
 
             SectionHeader { text: qsTr("Now"); visible: !page.special && !!page.d && page.d.running }

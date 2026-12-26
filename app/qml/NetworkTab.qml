@@ -26,6 +26,12 @@ TabItem {
         header: Column {
             width: list.width
             Item { width: 1; height: root.topMargin }
+            SummaryRow {
+                visible: !!app.dataUse && app.dataUse.available
+                label: qsTr("Data today")
+                value: visible ? app.dataText(app.dataTotal(app.dataUse.today)) : ""
+                onClicked: app.openData()
+            }
             SectionHeader {
                 visible: list.count > 0
                 text: {
