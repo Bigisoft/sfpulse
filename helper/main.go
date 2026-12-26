@@ -31,8 +31,10 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -46,22 +48,23 @@ const (
 )
 
 type helper struct {
-	mu    sync.Mutex
-	sys   *dbus.Conn
-	sess  *dbus.Conn
-	procs *procTable
-	cpu   *cpuTracker
-	pss   *pssCache
-	bat   *recorder
-	boot  *bootMgr
-	sleep *sleepMgr
-	dns   *rdns
-	hlth  *healthStore
-	bt    *btTracker
-	night *nightTracker
-	drain *drainWatch
-	notes *noteBox
-	found []note // warnings of this minute
+	mu     sync.Mutex
+	unitOp sync.Mutex // held while a unit's start at boot is switched, never with mu waiting for it
+	sys    *dbus.Conn
+	sess   *dbus.Conn
+	procs  *procTable
+	cpu    *cpuTracker
+	pss    *pssCache
+	bat    *recorder
+	boot   *bootMgr
+	sleep  *sleepMgr
+	dns    *rdns
+	hlth   *healthStore
+	bt     *btTracker
+	night  *nightTracker
+	drain  *drainWatch
+	notes  *noteBox
+	found  []note // warnings of this minute
 
 	remind *reminder
 	data   *dataWatch
@@ -265,9 +268,10 @@ func (a api) StopApp(id string) (string, *dbus.Error) {
 func (a api) ServiceAction(id, action string) (string, *dbus.Error) {
 	return a.guard("ServiceAction", func() string {
 		h := a.h
+		sys, sess := h.sys, h.sess
 		h.mu.Unlock() // systemd may take a while; nothing shared is touched
 		defer h.mu.Lock()
-		if err := h.serviceAction(id, action); err != nil {
+		if err := serviceAction(sys, sess, id, action); err != nil {
 			return errJSON(err.Error())
 		}
 		return `{"ok":true}`
@@ -292,7 +296,13 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 		if !ok {
 			return errJSON("unknown item")
 		}
-		now, err := a.h.setUnitStartup(scope, unit, on)
+		h := a.h
+		c := h.busOf(scope)
+		h.mu.Unlock() // systemd may take a while
+		defer h.mu.Lock()
+		h.unitOp.Lock() // one switch after the other
+		defer h.unitOp.Unlock()
+		now, err := setUnitStartup(c, scope, unit, on)
 		if err != nil {
 			return errJSON(err.Error())
 		}
@@ -302,8 +312,27 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 
 // ---------- buses ----------
 
+// connectSystem opens the system bus, at the start and again when the
+// connection was lost: without it neither the screen nor App Support is known.
+func (h *helper) connectSystem() error {
+	c, err := dbus.ConnectSystemBus(inOrder())
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.sys = c
+	h.mu.Unlock()
+	if err := h.watchScreen(c); err != nil {
+		log.Printf("screen signals: %v", err)
+	}
+	if err := h.watchAppSupport(c); err != nil {
+		log.Printf("App Support signals: %v", err)
+	}
+	return nil
+}
+
 func (h *helper) connectSession() error {
-	c, err := dbus.Connect(sessionAddr, dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
+	c, err := dbus.Connect(sessionAddr, inOrder(), dbus.WithAuth(dbus.AuthExternal(strconv.Itoa(os.Geteuid()))))
 	if err != nil {
 		return err
 	}
@@ -389,16 +418,8 @@ func main() {
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
 
-	var err error
-	h.sys, err = dbus.ConnectSystemBus(dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
-	if err != nil {
+	if err := h.connectSystem(); err != nil {
 		log.Fatalf("system bus: %v", err)
-	}
-	if err := h.watchScreen(); err != nil {
-		log.Printf("screen signals: %v", err)
-	}
-	if err := h.watchAppSupport(); err != nil {
-		log.Printf("App Support signals: %v", err)
 	}
 	b := readBattery()
 	b.limit, b.resume = readChargeLimit(h.sys)
@@ -413,13 +434,24 @@ func main() {
 	fast := time.NewTicker(15 * time.Second)
 	defer fast.Stop()
 	n := 0
+	var joining atomic.Bool
 	for {
 		h.mu.Lock()
 		noSession := h.sess == nil
 		h.mu.Unlock()
-		if noSession {
-			if err := h.connectSession(); err != nil && n%20 == 0 {
-				log.Printf("session bus: %v (retrying)", err)
+		if noSession && joining.CompareAndSwap(false, true) {
+			// on its own: a session bus that does not answer holds up nothing
+			go func(tell bool) {
+				defer joining.Store(false)
+				if err := h.connectSession(); err != nil && tell {
+					log.Printf("session bus: %v (retrying)", err)
+				}
+			}(n%20 == 0)
+		}
+		if h.sys.Context().Err() != nil {
+			log.Printf("system bus closed, connecting again")
+			if err := h.connectSystem(); err != nil {
+				log.Printf("system bus: %v (trying again)", err)
 			}
 		}
 		select {

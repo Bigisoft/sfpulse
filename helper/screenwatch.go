@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"log"
 	"time"
 
@@ -9,45 +8,66 @@ import (
 )
 
 // watchScreen follows mce's display state; "dimmed" counts as on.
-func (h *helper) watchScreen() error {
+func (h *helper) watchScreen(c *dbus.Conn) error {
+	return followScreen(c, busWait, func(on bool) {
+		now := time.Now().Unix()
+		h.mu.Lock()
+		h.bat.screen.set(on, now)
+		h.mu.Unlock()
+		h.screenEdge(on, now)
+	})
+}
+
+// followScreen tells the state of the screen now and at every change for as
+// long as the connection lives. A mce that is there but does not answer is
+// asked again after a while.
+func followScreen(c *dbus.Conn, again time.Duration, set func(on bool)) error {
 	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
+	c.Signal(ch)
 	o := owners{}
-	if err := o.watch(h.sys, mceName); err != nil {
+	err := o.watch(c, mceName)
+	if err == nil {
+		err = c.AddMatchSignal(dbus.WithMatchSender(mceName), dbus.WithMatchInterface(mceSignal),
+			dbus.WithMatchMember("display_status_ind"))
+	}
+	if err != nil {
+		c.RemoveSignal(ch) // nobody would read it
 		return err
 	}
-	if err := h.sys.AddMatchSignal(dbus.WithMatchSender(mceName), dbus.WithMatchInterface(mceSignal),
-		dbus.WithMatchMember("display_status_ind")); err != nil {
-		return err
-	}
-	ask := func() (string, bool) {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var st string
-		if err := h.sys.Object(mceName, "/com/nokia/mce/request").
-			CallWithContext(ctx, "com.nokia.mce.request.get_display_status", 0).Store(&st); err != nil {
+	var retry <-chan time.Time
+	ask := func() (st string, ok bool) {
+		retry = nil
+		if err := busCall(c, mceName, "/com/nokia/mce/request",
+			"com.nokia.mce.request.get_display_status").Store(&st); err != nil {
 			log.Printf("display status: %v", err)
+			if o[mceName] != "" {
+				retry = time.After(again)
+			}
 			return "", false
 		}
 		return st, true
-	}
-	set := func(st string) {
-		now := time.Now().Unix()
-		h.mu.Lock()
-		h.bat.screen.set(st != "off", now)
-		h.mu.Unlock()
-		h.screenEdge(st != "off", now)
 	}
 	// after the match: what changes from here on arrives as a signal
 	st, ok := ask()
 	if !ok {
 		st = "on" // assumed until mce tells
 	}
-	set(st)
+	set(st != "off")
 	go func() {
-		for sig := range ch {
-			if st, ok := screenSignal(o, sig, ask); ok {
-				set(st)
+		for {
+			select {
+			case sig, open := <-ch:
+				if !open {
+					return
+				}
+				if st, ok := screenSignal(o, sig, ask); ok {
+					retry = nil
+					set(st != "off")
+				}
+			case <-retry:
+				if st, ok := ask(); ok {
+					set(st != "off")
+				}
 			}
 		}
 	}()

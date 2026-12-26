@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -13,9 +15,9 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// On a real bus: a signal sent straight to a connection arrives although no
-// match asks for it, and only the sender tells it from a true one.
-func TestOwnersOnBus(t *testing.T) {
+// testBus starts a bus of its own and gives a way to connect to it.
+func testBus(t *testing.T) (join func() *dbus.Conn) {
+	t.Helper()
 	daemon, err := exec.LookPath("dbus-daemon")
 	if err != nil {
 		if os.Getenv("CI") != "" {
@@ -32,19 +34,93 @@ func TestOwnersOnBus(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 	addr, err := bufio.NewReader(out).ReadString('\n')
 	if err != nil {
 		t.Fatal(err)
 	}
-	join := func() *dbus.Conn {
-		c, err := dbus.Connect(strings.TrimSpace(addr), dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
+	return func() *dbus.Conn {
+		c, err := dbus.Connect(strings.TrimSpace(addr), inOrder())
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { c.Close() })
 		return c
 	}
+}
+
+// fakeMce answers for the display; "" is no answer it can give.
+type fakeMce struct{ state atomic.Value }
+
+func (m *fakeMce) Status() (string, *dbus.Error) {
+	if s, _ := m.state.Load().(string); s != "" {
+		return s, nil
+	}
+	return "", dbus.MakeFailedError(errors.New("not yet"))
+}
+
+// The whole way of the screen's state, with a mce that starts late, restarts
+// and does not answer at once.
+func TestFollowScreen(t *testing.T) {
+	join := testBus(t)
+	us, other := join(), join()
+	got := make(chan bool, 16)
+	want := func(what string, on bool) {
+		t.Helper()
+		select {
+		case v := <-got:
+			if v != on {
+				t.Fatalf("%s: on is %v", what, v)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: nothing", what)
+		}
+	}
+	start := func(state string) (*dbus.Conn, *fakeMce) {
+		c, m := join(), &fakeMce{}
+		m.state.Store(state)
+		if err := c.ExportMethodTable(map[string]interface{}{"get_display_status": m.Status},
+			"/com/nokia/mce/request", "com.nokia.mce.request"); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := c.RequestName(mceName, dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+			t.Fatal(r, err)
+		}
+		return c, m
+	}
+	tell := func(c *dbus.Conn, state string) {
+		if err := c.Emit("/com/nokia/mce/signal", mceSignal+".display_status_ind", state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := followScreen(us, 20*time.Millisecond, func(on bool) { got <- on }); err != nil {
+		t.Fatal(err)
+	}
+	want("without mce", true)
+	first, _ := start("off")
+	want("mce came up", false)
+	tell(other, "on")
+	tell(first, "dimmed")
+	want("dimmed", true)
+	tell(other, "on")
+	tell(first, "off")
+	want("off", false)
+	first.Close()
+	_, m := start("")
+	time.Sleep(50 * time.Millisecond)
+	m.state.Store("on")
+	want("the new mce answers late", true)
+	select {
+	case v := <-got:
+		t.Errorf("one more: %v", v)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// On a real bus: a signal sent straight to a connection arrives although no
+// match asks for it, and only the sender tells it from a true one.
+func TestOwnersOnBus(t *testing.T) {
+	join := testBus(t)
 	own := func(c *dbus.Conn) {
 		if r, err := c.RequestName(mceName, dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
 			t.Fatal(r, err)

@@ -304,33 +304,40 @@ const systemdName = "org.freedesktop.systemd1"
 // watchAppSupport starts the guard when the App Support unit begins to
 // start. It costs nothing while idle: the match is for this one unit, so the
 // helper is only woken when App Support changes state.
-func (h *helper) watchAppSupport() error {
+func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
 	const sd = systemdName
 	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
+	c.Signal(ch)
+	defer func() {
+		if err != nil {
+			c.RemoveSignal(ch) // nobody would read it
+		}
+	}()
 	o := owners{}
-	if err := o.watch(h.sys, sd); err != nil {
+	if err := o.watch(c, sd); err != nil {
 		return err
 	}
 	unit := "appsupport@" + userName + ".service"
-	mgr := h.sys.Object(sd, "/org/freedesktop/systemd1")
+	mgr := func(method string, args ...interface{}) *dbus.Call {
+		return busCall(c, sd, "/org/freedesktop/systemd1", sd+".Manager."+method, args...)
+	}
 	var path dbus.ObjectPath
-	if err := mgr.Call(sd+".Manager.LoadUnit", 0, unit).Store(&path); err != nil {
+	if err := mgr("LoadUnit", unit).Store(&path); err != nil {
 		return err
 	}
 	// systemd only sends unit signals to connections that asked for them
-	if err := mgr.Call(sd+".Manager.Subscribe", 0).Err; err != nil {
+	if err := mgr("Subscribe").Err; err != nil {
 		return err
 	}
-	if err := h.sys.AddMatchSignal(dbus.WithMatchSender(sd), dbus.WithMatchObjectPath(path),
+	if err := c.AddMatchSignal(dbus.WithMatchSender(sd), dbus.WithMatchObjectPath(path),
 		dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged")); err != nil {
 		return err
 	}
 	starting := func() bool {
-		obj := h.sys.Object(sd, path)
-		a, err1 := obj.GetProperty(sd + ".Unit.ActiveState")
-		s, err2 := obj.GetProperty(sd + ".Unit.SubState")
-		if err1 != nil || err2 != nil {
+		var a, s dbus.Variant
+		get := "org.freedesktop.DBus.Properties.Get"
+		if busCall(c, sd, path, get, sd+".Unit", "ActiveState").Store(&a) != nil ||
+			busCall(c, sd, path, get, sd+".Unit", "SubState").Store(&s) != nil {
 			return false
 		}
 		active, _ := a.Value().(string)
@@ -358,7 +365,7 @@ func (h *helper) watchAppSupport() error {
 		for sig := range ch {
 			news, restarted := unitSignal(o, sig, path)
 			if restarted { // it knows nothing of who had asked for signals
-				if err := mgr.Call(sd+".Manager.Subscribe", 0).Err; err != nil {
+				if err := mgr("Subscribe").Err; err != nil {
 					log.Printf("App Support signals: %v", err)
 				}
 			}

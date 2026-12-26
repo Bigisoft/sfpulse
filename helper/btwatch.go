@@ -47,7 +47,7 @@ func followBluetooth(t *btTracker) (err error) {
 		}
 	}()
 	// in order: "connected" and the level after it must not change places
-	c, err := dbus.ConnectSystemBus(dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
+	c, err := dbus.ConnectSystemBus(inOrder())
 	if err != nil {
 		return err
 	}
@@ -102,11 +102,8 @@ type btSource struct {
 
 // btCalling: without an answer no call is assumed.
 func btCalling(c *dbus.Conn) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	var state, kind string
-	if err := c.Object(mceName, "/com/nokia/mce/request").
-		CallWithContext(ctx, "com.nokia.mce.request.get_call_state", 0).Store(&state, &kind); err != nil {
+	if err := busCall(c, mceName, "/com/nokia/mce/request", "com.nokia.mce.request.get_call_state").Store(&state, &kind); err != nil {
 		log.Printf("bluetooth: call state: %v (assuming no call)", err)
 		return false
 	}

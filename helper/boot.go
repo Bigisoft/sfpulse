@@ -223,6 +223,9 @@ func queryReceivers() (map[string][]string, error) {
 			if strings.HasPrefix(l[i+1:], ".") {
 				comp = pkg + "/" + pkg + l[i+1:]
 			}
+			if !compRe.MatchString(comp) { // apps choose these names
+				continue
+			}
 			dup := false
 			for _, c := range res[pkg] {
 				if c == comp {
