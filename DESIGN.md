@@ -378,6 +378,8 @@ SetStartup(id, on)               -> { "ok": true, "on": true }   returns the sta
 BackgroundUse(id)                -> { ok, state: unrestricted|optimized|restricted|unclear, listed, asleep, fixed, canRestrict,
                                       code: ""|not-running|system|no-answer|refused, error }   asleep: state is the choice it wakes up to
 SetBackgroundUse(id, choice)     -> the same, as Android reports it after the change
+BluetoothNotices()               -> { ok, on }   the switch for the notices about Bluetooth devices
+SetBluetoothNotices(on)          -> the same, as it is after the change
 BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }
 Temperatures()                   -> { ok, hottest: item, groups: [id], groupNames: [name], items: [{ id, name, desc, group, tempC, level: normal|warm|hot, sensors }] }
 ```
