@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 )
@@ -149,6 +150,7 @@ type btTracker struct {
 	now    func() int64
 	out    btNotifier // nil while there is no session
 	inCall bool
+	call   atomic.Bool // inCall for others: mu can be held while the home screen answers
 	st     btState
 	dirty  bool
 	devs   map[string]*btDevice // by object path
@@ -440,11 +442,15 @@ func (t *btTracker) drop(path string) {
 }
 
 func (t *btTracker) setCall(on bool) {
+	t.call.Store(on)
 	t.do(func() {
 		t.inCall = on
 		t.checkAll()
 	})
 }
+
+// calling tells whether a phone call is going on. It never waits.
+func (t *btTracker) calling() bool { return t.call.Load() }
 
 // setNotifier is called when the user's session comes (n) and goes (nil).
 // The session side has cleared the notices of an earlier run by then.

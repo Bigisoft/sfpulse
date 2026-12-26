@@ -1,21 +1,14 @@
 import QtQuick 2.6
 import Sailfish.Silica 1.0
 
-// Pulse's own settings. The Bluetooth switch is kept by the Pulse service,
-// which shows those notices; it always shows what the service reports.
+// Pulse's own settings. The switches for the notices are kept by the Pulse
+// service, which shows them (ServiceSwitch.qml).
 Page {
     id: page
 
     property var updateChecks    // the ConfigurationValue of the main window
 
-    function show(on) {
-        notices.known = on !== null
-        notices.busy = false
-        if (on !== null)
-            notices.checked = on
-    }
-
-    onStatusChanged: if (status === PageStatus.Activating) app.bluetoothNotices(show)
+    onStatusChanged: if (status === PageStatus.Activating) { bluetooth.load(); drain.load() }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -27,17 +20,17 @@ Page {
 
             PageHeader { title: qsTr("Settings") }
 
-            TextSwitch {
-                id: notices
-                property bool known: false
-                enabled: known && !busy
-                automaticCheck: false
+            ServiceSwitch {
+                id: bluetooth
+                name: "BluetoothNotices"
                 text: qsTr("Bluetooth battery notices")
                 description: qsTr("Shows the battery level when a Bluetooth device connects, and a notice when it is down to 20% and 10%.")
-                onClicked: {
-                    busy = true
-                    app.setBluetoothNotices(!checked, page.show)
-                }
+            }
+            ServiceSwitch {
+                id: drain
+                name: "DrainWarnings"
+                text: qsTr("Drain warnings")
+                description: qsTr("A notice when an app is unusually busy or the battery drains unusually fast with the screen off. At most one a day for each app. Pulse learns what is usual on this phone.")
             }
             TextSwitch {
                 automaticCheck: false

@@ -71,6 +71,37 @@ ApplicationWindow {
         iface: "org.sfpulse"
     }
 
+    // A tap on one of Pulse's notices lands here (the helper's notes.go); D-Bus
+    // starts the app for it when it is not running.
+    property string wantedPage: ""       // an app's id, "standby" or "sleeping"
+    DBusAdaptor {
+        service: "org.sfpulse.app"
+        path: "/"
+        iface: "org.sfpulse.app"
+        xml: '<interface name="org.sfpulse.app"><method name="openPage"><arg name="page" type="s" direction="in"/></method></interface>'
+        function openPage(page) {
+            app.wantedPage = String(page)
+            app.activate()
+        }
+    }
+    Timer {   // once the main page is there and no page is moving
+        interval: 100
+        repeat: true
+        running: app.wantedPage !== "" && app.mainPage !== null
+        onTriggered: {
+            if (pageStack.busy)
+                return
+            var page = app.wantedPage
+            app.wantedPage = ""
+            if (pageStack.depth > 1)
+                pageStack.pop(app.mainPage, PageStackAction.Immediate)
+            if (page === "sleeping")
+                app.openSleeping()
+            else
+                app.openConsumer(page)
+        }
+    }
+
     // Update a ListModel in place (keyed), so scroll position and open menus survive
     // the periodic refresh.
     function syncModel(model, rows, key) {
@@ -431,13 +462,13 @@ ApplicationWindow {
         })
     }
 
-    // the switch for notices about Bluetooth devices; done(on) gets the state
+    // a switch the service keeps (ServiceSwitch.qml); done(on) gets the state
     // now in effect, or null when the service did not answer
-    function bluetoothNotices(done) {
-        call("BluetoothNotices", [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+    function serviceSwitch(name, done) {
+        call(name, [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
     }
-    function setBluetoothNotices(on, done) {
-        call("SetBluetoothNotices", [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+    function setServiceSwitch(name, on, done) {
+        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(null)
         })
