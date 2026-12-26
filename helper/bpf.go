@@ -23,12 +23,14 @@ import (
 // The programs are held by this process only (a "link" that is not pinned):
 // when it ends, also by a crash or a kill, the kernel removes them. There is
 // nothing to clean up, no firewall rule and no mark on a connection. Links
-// always share the place with other programs there and replace none; when that
-// is not possible attaching fails, and nothing is counted.
+// share the place with other programs and replace none; when one there does not
+// share, attaching fails and nothing is counted. The other way round, a program
+// that wants this place for itself alone is refused while the helper runs.
 
 const (
 	bpfMapCreate   = 0
 	bpfMapLookup   = 1
+	bpfMapDelete   = 3
 	bpfMapNextKey  = 4
 	bpfProgLoad    = 5
 	bpfProgTestRun = 10
@@ -227,6 +229,16 @@ func (c *byteCounter) read() (map[counterKey]int64, error) {
 		a.key = unsafe.Pointer(key)
 	}
 	return out, nil
+}
+
+// forget drops counters, of interfaces that are gone.
+func (c *byteCounter) forget(keys []counterKey) {
+	for _, k := range keys {
+		key := new(counterKey)
+		*key = k
+		a := mapAttr{fd: uint32(c.fds[0]), key: unsafe.Pointer(key)}
+		_, _ = sysBPF(bpfMapDelete, unsafe.Pointer(&a), unsafe.Sizeof(a))
+	}
 }
 
 // cost measures the program on a made-up packet, in ns. It uses counters of

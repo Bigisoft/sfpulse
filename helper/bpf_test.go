@@ -141,6 +141,14 @@ func TestBPFCounts(t *testing.T) {
 			}
 		}
 	}
+	all, _ := b.read()
+	for k := range all {
+		b.forget([]counterKey{k})
+		break
+	}
+	if rest, err := b.read(); err != nil || len(rest) != len(all)-1 {
+		t.Errorf("%d of %d left after forgetting one: %v", len(rest), len(all), err)
+	}
 	ns, err := b.cost()
 	if err != nil {
 		t.Logf("cost per packet not measured: %v", err)

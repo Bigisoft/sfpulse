@@ -21,8 +21,15 @@ Page {
                 return a.id === "rest" ? 1 : -1
             return app.dataTotal(b[key]) - app.dataTotal(a[key]) || (a.id < b.id ? -1 : 1)
         })
-        return out
+        return out.map(function (a) {
+            return { "id": a.id, "name": a.name, "icon": a.icon, "kind": a.kind, "total": app.dataTotal(a[key]) }
+        })
     }
+    onRowsChanged: app.syncModel(rowModel, rows, "id")
+    Component.onCompleted: app.syncModel(rowModel, rows, "id")
+    ListModel { id: rowModel }
+    // no app's total holds these; small change is not worth a line
+    readonly property real leftOut: !d ? 0 : month ? d.leftMonth : d.leftToday
 
     Timer {
         interval: 10000
@@ -35,7 +42,7 @@ Page {
     SilicaListView {
         id: list
         anchors.fill: parent
-        model: page.rows
+        model: rowModel
 
         PullDownMenu {
             MenuItem {
@@ -53,20 +60,20 @@ Page {
         delegate: ListItem {
             id: row
             contentHeight: Theme.itemSizeSmall
-            readonly property bool mono: modelData.icon.length === 0 || modelData.icon.indexOf("icon-m-") === 0
-            onClicked: app.openDataApp(modelData.id)
+            readonly property bool mono: model.icon.length === 0 || model.icon.indexOf("icon-m-") === 0
+            onClicked: app.openDataApp(model.id)
             Image {
                 id: icon
                 x: Theme.horizontalPageMargin
                 anchors.verticalCenter: parent.verticalCenter
                 width: Theme.iconSizeMedium; height: width
                 sourceSize { width: width; height: height }
-                source: row.mono ? "" : app.iconUrl(modelData.icon, modelData.kind)
+                source: row.mono ? "" : app.iconUrl(model.icon, model.kind)
                 asynchronous: true
             }
             HighlightImage {
                 anchors.centerIn: icon
-                source: row.mono ? app.iconUrl(modelData.icon, modelData.kind) : ""
+                source: row.mono ? app.iconUrl(model.icon, model.kind) : ""
                 highlighted: row.highlighted
             }
             Label {
@@ -75,15 +82,29 @@ Page {
                           verticalCenter: parent.verticalCenter }
                 truncationMode: TruncationMode.Fade
                 textFormat: Text.PlainText
-                text: modelData.name
+                text: model.name
                 color: row.highlighted ? Theme.highlightColor : Theme.primaryColor
             }
             Label {
                 id: total
                 anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }
                 color: Theme.highlightColor
-                text: app.dataText(app.dataTotal(page.month ? modelData.month : modelData.today))
+                text: app.dataText(model.total)
             }
+        }
+
+        footer: Label {
+            x: Theme.horizontalPageMargin
+            width: list.width - 2 * x
+            height: visible ? implicitHeight : 0
+            visible: text.length > 0
+            wrapMode: Text.Wrap
+            topPadding: Theme.paddingMedium
+            bottomPadding: Theme.paddingLarge
+            font.pixelSize: Theme.fontSizeExtraSmall
+            color: Theme.secondaryHighlightColor
+            text: page.d && page.d.full ? qsTr("Some data is not counted at the moment.")
+                : page.leftOut >= 1e6 ? qsTr("Not included: %1 on a connection Pulse does not know, for example a VPN.").arg(app.dataText(page.leftOut)) : ""
         }
 
         ViewPlaceholder {

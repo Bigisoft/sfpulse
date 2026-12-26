@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"math"
@@ -40,7 +41,8 @@ type dataWatch struct {
 	list    time.Time // of the package list that is in who
 	index   time.Time // and of the app index
 	saved   time.Time
-	asked   int64 // bytes on unknown interfaces at the last question
+	pid     int  // the Android process the container's ids came from
+	full    bool // no room for more counters
 }
 
 func newDataWatch() *dataWatch {
@@ -60,12 +62,15 @@ func (w *dataWatch) learnWho(procs *procTable) {
 	if w.who.host == nil {
 		w.who.host = parsePasswd(readTrimRaw("/etc/passwd"))
 	}
-	if len(w.who.ids) == 0 {
+	// once per run of Android: an update may change the numbers
+	if e := procs.cache[w.pid]; e == nil || !e.android {
 		for pid, e := range procs.cache {
-			if e.android {
-				if w.who.ids = parseUidMap(readTrimRaw("/proc/" + strconv.Itoa(pid) + "/uid_map")); len(w.who.ids) > 0 {
-					break
-				}
+			if !e.android {
+				continue
+			}
+			if ids := parseUidMap(readTrimRaw("/proc/" + strconv.Itoa(pid) + "/uid_map")); len(ids) > 0 {
+				w.who.ids, w.pid = ids, pid
+				break
 			}
 		}
 	}
@@ -89,17 +94,24 @@ func (h *helper) readData(off bool) {
 		return
 	}
 	w.learnWho(h.procs)
-	booked := w.t.book(localTime(time.Now().Unix()).Format("2006-01-02"), counts, w.who.who, w.links.kind, off)
+	booked := w.t.book(localTime(time.Now().Unix()).Format("2006-01-02"), counts, w.who.who, w.links.look(), off)
 	if off {
 		h.night.addData(booked)
 	}
-	if w.t.waiting < w.asked {
-		w.asked = 0
+	var gone []counterKey
+	for k := range counts {
+		if len(w.links.there) > 0 && !w.links.there[k.ifindex] && w.t.last[k] == counts[k] {
+			gone = append(gone, k)
+		}
 	}
-	// only for news: a tunnel (VPN) stays unknown for good
-	if w.t.waiting-w.asked >= dataAskFor {
-		w.asked = w.t.waiting
-		go w.links.ask(h.sys)
+	w.counter.forget(gone)
+	w.t.forget(gone)
+	if full := len(counts)-len(gone) >= maxCounters; full != w.full {
+		w.full = full
+		log.Printf("data: no room for more counters: %v", full)
+	}
+	if w.links.worthAsking(w.t.waiting) {
+		go w.links.ask(h.sys, w.t.waiting)
 	}
 	if w.t.dirty && time.Since(w.saved) >= dataSave {
 		w.saved = time.Now()
@@ -138,40 +150,61 @@ func (h *helper) loads(use map[string]int64) []nightLoad {
 // ---------- interfaces ----------
 
 type linkTable struct {
+	net   string
+	there map[uint32]bool // interfaces at the last look
+
 	mu     sync.Mutex
-	net    string
 	known  map[uint32]string
 	mobile map[string]bool // names, as the connection manager last said
 	asked  time.Time
+	heard  int64 // bytes that waited when it last answered
 }
 
 func newLinkTable(net string) *linkTable {
 	return &linkTable{net: net, known: map[uint32]string{}, mobile: map[string]bool{}}
 }
 
-// kind says what an interface is. What it was once it stays: the bytes may be
-// read after the connection has ended.
-func (l *linkTable) kind(index uint32) string {
+// look lists the interfaces once and returns what each index is. What one was
+// it stays: the bytes may be read after the connection has ended.
+func (l *linkTable) look() func(uint32) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if k := l.known[index]; k != "" {
-		return k
+	kinds := map[uint32]string{}
+	l.there = map[uint32]bool{}
+	entries, err := os.ReadDir(l.net)
+	for _, e := range entries {
+		dir := filepath.Join(l.net, e.Name())
+		v, ok := readInt64(filepath.Join(dir, "ifindex"))
+		if !ok {
+			continue
+		}
+		index := uint32(v)
+		l.there[index] = true
+		if l.known[index] != "" {
+			continue
+		}
+		switch {
+		case readTrim(filepath.Join(dir, "type")) == "772": // loopback
+			l.known[index] = linkSkip
+		case exists(filepath.Join(dir, "phy80211")):
+			l.known[index] = linkWifi
+		case l.mobile[e.Name()]:
+			l.known[index] = linkMobile
+		}
 	}
-	name := l.name(index)
-	k := ""
-	switch {
-	case name == "":
-	case readTrim(filepath.Join(l.net, name, "type")) == "772": // loopback
-		k = linkSkip
-	case exists(filepath.Join(l.net, name, "phy80211")):
-		k = linkWifi
-	case l.mobile[name]:
-		k = linkMobile
+	for i, k := range l.known {
+		kinds[i] = k
 	}
-	if k != "" {
-		l.known[index] = k
+	there := l.there
+	if err != nil || len(there) == 0 { // not readable: nothing is known to be gone
+		return func(i uint32) string { return kinds[i] }
 	}
-	return k
+	return func(i uint32) string {
+		if k := kinds[i]; k != "" || there[i] {
+			return k
+		}
+		return linkGone
+	}
 }
 
 func (l *linkTable) name(index uint32) string {
@@ -184,27 +217,36 @@ func (l *linkTable) name(index uint32) string {
 	return ""
 }
 
+// worthAsking is whether enough new bytes wait on unknown interfaces, at most
+// every five minutes: a tunnel (VPN) stays unknown for good.
+func (l *linkTable) worthAsking(waiting int64) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if waiting < l.heard {
+		l.heard = 0
+	}
+	if waiting-l.heard < dataAskFor || !l.asked.IsZero() && time.Since(l.asked) < dataAsk {
+		return false
+	}
+	l.asked = time.Now()
+	return true
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
 
-// ask hears from the connection manager, or else the phone service, which
-// interfaces carry mobile data. A tunnel (VPN) is none: what goes through it
-// is counted again on the way out, for the program that runs it.
-func (l *linkTable) ask(c *dbus.Conn) {
-	l.mu.Lock()
-	wait := !l.asked.IsZero() && time.Since(l.asked) < dataAsk
-	if !wait {
-		l.asked = time.Now()
-	}
-	l.mu.Unlock()
-	if wait {
+// ask hears from the connection manager and the phone service which interfaces
+// carry mobile data.
+func (l *linkTable) ask(c *dbus.Conn, waiting int64) {
+	names, ok := mobileInterfaces(c)
+	if !ok {
 		return
 	}
-	names := mobileInterfaces(c)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.heard = waiting
 	for _, n := range names {
 		l.mobile[n] = true
 	}
@@ -215,22 +257,24 @@ type dbusObject struct {
 	Props map[string]dbus.Variant
 }
 
-func mobileInterfaces(c *dbus.Conn) []string {
+func mobileInterfaces(c *dbus.Conn) (names []string, ok bool) {
 	var services, modems []dbusObject
 	call := func(dest string, path dbus.ObjectPath, method string, out *[]dbusObject) {
-		if o := c.Object(dest, path).Call(method, 0); o.Err == nil {
-			_ = o.Store(out)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if o := c.Object(dest, path).CallWithContext(ctx, method, 0); o.Err == nil && o.Store(out) == nil {
+			ok = true
 		}
 	}
 	call("net.connman", "/", "net.connman.Manager.GetServices", &services)
-	names := cellularServices(services)
+	names = cellularServices(services)
 	call("org.ofono", "/", "org.ofono.Manager.GetModems", &modems)
 	for _, m := range modems {
 		var contexts []dbusObject
 		call("org.ofono", m.Path, "org.ofono.ConnectionManager.GetContexts", &contexts)
 		names = append(names, activeContexts(contexts)...)
 	}
-	return names
+	return names, ok
 }
 
 func cellularServices(services []dbusObject) []string {
@@ -283,11 +327,14 @@ type dataJSON struct {
 	Since     string        `json:"since"`     // first day of this month with a count
 	Today     dataUse       `json:"today"`
 	Month     dataUse       `json:"month"`
+	LeftToday int64         `json:"leftToday"` // bytes no app's total holds: a tunnel, an unknown connection
+	LeftMonth int64         `json:"leftMonth"`
+	Full      bool          `json:"full"` // the kernel had no room to count everything
 	Apps      []dataAppJSON `json:"apps"` // biggest of the month first, the rest last
 }
 
 func (h *helper) dataReply() dataJSON {
-	h.readData(false)
+	h.readData(h.night.off)
 	rep := dataJSON{OK: true, Apps: []dataAppJSON{}}
 	if h.data == nil {
 		return rep
@@ -295,6 +342,8 @@ func (h *helper) dataReply() dataJSON {
 	rep.Available = h.data.counter != nil
 	day := localTime(time.Now().Unix()).Format("2006-01-02")
 	rep.Since = h.data.t.since(day)
+	rep.LeftToday, rep.LeftMonth = h.data.t.left(day)
+	rep.Full = h.data.full
 	for _, a := range h.data.t.apps(day) {
 		m := appMeta{Kind: "system", Name: "Sailfish and system", Icon: "icon-m-sailfish"}
 		if a.id != idDataRest {
@@ -364,8 +413,8 @@ func dataCheck(args []string) int {
 			return 1
 		}
 		for k := range counts {
-			if w.links.kind(k.ifindex) == "" {
-				w.links.ask(sys)
+			if w.links.look()(k.ifindex) == "" {
+				w.links.ask(sys, 0)
 				break
 			}
 		}
@@ -415,8 +464,9 @@ func printCounts(counts map[counterKey]int64, w *dataWatch, wire map[string]int6
 		}
 		links[k.ifindex][id] += n
 	}
+	what := w.links.look()
 	for index, use := range links {
-		kind, name := w.links.kind(index), w.links.name(index)
+		kind, name := what(index), w.links.name(index)
 		if kind == linkSkip {
 			continue
 		}

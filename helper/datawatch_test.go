@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -22,18 +23,18 @@ func TestLinkKinds(t *testing.T) {
 	add("cell3", "3", "65534")
 	add("tun0", "4", "65534")
 	l := newLinkTable(dir)
-	for i, want := range map[uint32]string{1: linkSkip, 2: linkWifi, 3: "", 4: "", 9: ""} {
-		if got := l.kind(i); got != want {
+	for i, want := range map[uint32]string{1: linkSkip, 2: linkWifi, 3: "", 4: "", 9: linkGone} {
+		if got := l.look()(i); got != want {
 			t.Errorf("interface %d: %q, want %q", i, got, want)
 		}
 	}
 	l.mobile["cell3"] = true
-	if l.kind(3) != linkMobile {
+	if l.look()(3) != linkMobile {
 		t.Error("not mobile")
 	}
 	os.RemoveAll(filepath.Join(dir, "cell3"))
 	l.mobile = map[string]bool{}
-	if l.kind(3) != linkMobile {
+	if l.look()(3) != linkMobile {
 		t.Error("forgotten after the connection ended")
 	}
 }
@@ -57,5 +58,23 @@ func TestMobileInterfaces(t *testing.T) {
 	}
 	if got := activeContexts(contexts); !reflect.DeepEqual(got, []string{"cell2"}) {
 		t.Errorf("contexts: %v", got)
+	}
+}
+
+func TestAskForInterfaces(t *testing.T) {
+	l := newLinkTable(t.TempDir())
+	if l.worthAsking(dataAskFor - 1) {
+		t.Error("asked for too little")
+	}
+	if !l.worthAsking(dataAskFor) || l.worthAsking(9*dataAskFor) {
+		t.Error("want one question, then a pause")
+	}
+	l.asked = time.Now().Add(-dataAsk)
+	if !l.worthAsking(dataAskFor) {
+		t.Error("no answer came: want the question again")
+	}
+	l.asked, l.heard = time.Now().Add(-dataAsk), dataAskFor
+	if l.worthAsking(dataAskFor) {
+		t.Error("asked again without news")
 	}
 }

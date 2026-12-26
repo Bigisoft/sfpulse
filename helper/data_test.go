@@ -94,7 +94,7 @@ func TestDataDaysAndMonths(t *testing.T) {
 	}
 	d.want("a:org.chat", dataUse{1, 0, 0}, dataUse{11, 0, 0})
 	for i := 0; i < dataSettled; i++ {
-		d.read("2026-03-10", false)
+		d.prune()
 	}
 	for _, x := range d.hist {
 		if x.Day == "2026-01-31" {
@@ -109,22 +109,44 @@ func TestDataDaysAndMonths(t *testing.T) {
 	d.want("a:org.chat", dataUse{6, 0, 0}, dataUse{16, 0, 0})
 }
 
+// A wrong clock must cost no days, however long it stays wrong.
 func TestDataClockJump(t *testing.T) {
 	d := newDataTest(t)
 	k := counterKey{510001, 2}
-	d.counts[k] = 1
-	d.read("2026-03-10", false)
-	d.counts[k] = 11
-	d.read("2031-01-01", false)
-	d.counts[k] = 111
-	d.read("2026-03-10", false)
+	for i, day := range []string{"2026-02-20", "2026-03-10", "2031-01-01", "1970-01-01", "2026-03-10"} {
+		d.counts[k] += []int64{1000, 1, 10, 10, 100}[i]
+		d.read(day, false)
+		for i := 0; i < 2*dataSettled; i++ {
+			d.prune()
+		}
+	}
 	d.want("a:org.chat", dataUse{101, 0, 0}, dataUse{101, 0, 0})
-	for i := 0; i < dataSettled; i++ {
-		d.read("2026-03-10", false)
+	found := false
+	for _, x := range d.hist {
+		found = found || x.Day == "2026-02-20"
 	}
-	if len(d.hist) != 0 {
-		t.Fatalf("a day of the future stayed: %+v", d.hist)
+	if !found {
+		t.Fatal("a real day was lost")
 	}
+}
+
+func TestDataLeftOut(t *testing.T) {
+	d := newDataTest(t)
+	tunnel := counterKey{510001, 9}
+	d.counts[tunnel] = 100
+	d.read("2026-03-09", false)
+	if day, month := d.left("2026-03-09"); day != 100 || month != 100 {
+		t.Fatalf("while it waits: %d %d", day, month)
+	}
+	d.kinds[9] = linkGone
+	d.read("2026-03-09", false)
+	d.forget([]counterKey{tunnel})
+	delete(d.counts, tunnel)
+	d.read("2026-03-10", false)
+	if day, month := d.left("2026-03-10"); day != 0 || month != 100 {
+		t.Fatalf("after it ended: %d %d", day, month)
+	}
+	d.want("a:org.chat", dataUse{}, dataUse{})
 }
 
 func TestDataFilesAreForRootOnly(t *testing.T) {

@@ -29,7 +29,14 @@ Page {
         running: page.status === PageStatus.Active && Qt.application.active
         onTriggered: page.load()
     }
-    Component.onCompleted: { load(); app.refreshData() }
+    Timer {
+        interval: 30000
+        repeat: true
+        triggeredOnStart: true
+        running: page.status === PageStatus.Active && Qt.application.active
+        onTriggered: app.refreshData()
+    }
+    Component.onCompleted: load()
 
     ConfirmBar { id: undoBar; pageActive: page.status === PageStatus.Active }
 
