@@ -117,15 +117,16 @@ type btReads struct {
 	Stop  string `json:"stop,omitempty"`  // why there are no more visits: failed, lost, other
 	Lost  int    `json:"lost,omitempty"`  // times it disconnected soon after a visit
 	Pause int64  `json:"pause,omitempty"` // no visits until then
+	Kind  bool   `json:"kind,omitempty"`  // it has the service for left and right
 }
 
 func (v *btReads) paused(now int64) bool { return now < v.Pause }
 
-// note is what the list says about a device that is no longer visited. One
-// that never told left and right has nothing to say.
+// note is what the list says about a device that is no longer visited. A
+// speaker or a car, which knows no left and right, has nothing to say.
 func (v *btReads) note(now int64) string {
 	switch {
-	case v == nil:
+	case v == nil || !v.Kind:
 	case v.Stop == "failed" || v.Stop == "lost":
 		return "stopped"
 	case v.Stop == "" && v.paused(now):
@@ -369,6 +370,15 @@ func (t *btTracker) lostSound(g partsTarget, away bool) {
 		}
 		v.Stop = "lost"
 		log.Printf("bluetooth: left and right: the sound connection was lost with a visit, no more visits to this device")
+	})
+}
+
+func (t *btTracker) isKind(g partsTarget) {
+	t.do(func() {
+		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil && !r.Reader.Kind {
+			r.Reader.Kind = true
+			t.dirty = true
+		}
 	})
 }
 
@@ -636,6 +646,7 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 	if err != nil {
 		return none, err
 	}
+	r.t.isKind(g)
 	reports, err := l.reports(char)
 	if err != nil {
 		return none, err
@@ -967,6 +978,9 @@ func (r *partsReader) guard(l partsLink, g partsTarget, before int, stayed bool)
 	// timers stand still while the phone sleeps, the clock does not
 	from, limit := r.t.now(), int64(r.limits.guard/time.Second)
 	inTime := func() bool {
+		if !stayed { // lost in the visit itself: that stays true
+			return true
+		}
 		past := r.t.now() - from
 		return past >= 0 && past <= limit
 	}
@@ -977,7 +991,11 @@ func (r *partsReader) guard(l partsLink, g partsTarget, before int, stayed bool)
 		}
 		lost, over := look(wait)
 		if lost && inTime() { // once more: Bluetooth may just be turning off
-			lost, over = look(r.limits.settle)
+			again := r.limits.settle
+			if connected { // only the sound is gone: the rest may follow when put away
+				again *= 4
+			}
+			lost, over = look(again)
 		}
 		if over || !inTime() {
 			return

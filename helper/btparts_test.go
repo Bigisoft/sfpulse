@@ -826,3 +826,64 @@ func TestNoticesKeepApart(t *testing.T) {
 		}
 	}
 }
+
+func TestPartsASpeakerIsNoProblem(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.found = nil
+	for i := 0; i < partsTries; i++ {
+		p.pass(700)
+	}
+	if p.reads().Stop != "failed" {
+		t.Fatalf("%+v", p.reads())
+	}
+	p.wantList("it never told left and right", "Pad 100%")
+	if p.leftRightReply().Stopped {
+		t.Error("the settings speak of problems")
+	}
+}
+
+func TestPartsStoppedEarbudsSaySo(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["char0002 StartNotify"] = nil // the right service, but silent
+	for i := 0; i < partsTries; i++ {
+		p.f.found = btObjects{sidePath: device("Some Buds", "RSSI")}
+		p.pass(700)
+	}
+	p.wantList("earbuds of the right kind", "Pad 100% stopped")
+}
+
+func TestPartsLostInAVisitAndThenAsleep(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["char0002 StartNotify"] = func() error {
+		p.disconnect()
+		p.f.set(padPath, bluezDevice, "Connected", false)
+		return nil
+	}
+	p.f.on["hci0 RemoveDevice"] = func() error {
+		time.AfterFunc(100*time.Millisecond, func() { p.mu.Lock(); p.clock += 300; p.mu.Unlock() })
+		return nil
+	}
+	p.r.limits.settle = 200 * time.Millisecond
+	p.r.limits.guard = time.Millisecond
+	p.pass(30)
+	if p.reads().Stop != "lost" {
+		t.Errorf("%+v", p.reads())
+	}
+}
+
+// Put away: the sound channel can close some seconds before the connection.
+func TestPartsPutAwaySlowly(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.guard = 300 * time.Millisecond
+	p.r.limits.settle = 10 * time.Millisecond
+	p.r.looked = sync.OnceFunc(func() {
+		p.f.mu.Lock()
+		delete(p.f.objs, padPath+"/fd0")
+		p.f.mu.Unlock()
+		time.AfterFunc(25*time.Millisecond, func() { p.f.set(padPath, bluezDevice, "Connected", false) })
+	})
+	p.pass(30)
+	if r := p.reads(); r.Stop != "" || r.Pause == 0 {
+		t.Errorf("not a pause: %+v", r)
+	}
+}
