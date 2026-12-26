@@ -61,6 +61,8 @@ type helper struct {
 	night *nightTracker
 	drain *drainWatch
 	notes *noteBox
+
+	remind *reminder
 }
 
 // ---------- D-Bus API ----------
@@ -119,7 +121,22 @@ func (a api) WakeApp(id string) (string, *dbus.Error) {
 	if err := a.h.sleep.wake(id[2:]); err != nil {
 		return errJSON(err.Error()), nil
 	}
+	go a.h.remind.refresh()
 	return `{"ok":true}`, nil
+}
+
+// WakeReminded is WakeApp for the button of the reminder (reminder.go). The
+// home screen does not show what came back, so a failure is told in a notice.
+func (a api) WakeReminded(id string) (string, *dbus.Error) {
+	res, derr := a.WakeApp(id)
+	if len(id) > 2 && a.h.sleep.asleep(id[2:]) {
+		a.h.mu.Lock()
+		name := cleanName(a.h.procs.ix.androidMeta(id[2:]).Name)
+		a.h.mu.Unlock()
+		go a.h.notes.add(note{icon: "icon-m-android", title: name + " is still asleep",
+			body: "Android did not wake it. Tap to try again in Pulse.", open: openPage("sleeping")})
+	}
+	return res, derr
 }
 
 // BackgroundUse is Android's battery setting of one app (background.go):
@@ -173,6 +190,15 @@ func (a api) DrainWarnings() (string, *dbus.Error) {
 
 func (a api) SetDrainWarnings(on bool) (string, *dbus.Error) {
 	return a.unlocked("SetDrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.setOn(on)} })
+}
+
+// SleepReminders is the switch for the reminders of sleeping apps (reminder.go).
+func (a api) SleepReminders() (string, *dbus.Error) {
+	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on()} })
+}
+
+func (a api) SetSleepReminders(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on)} })
 }
 
 // unlocked is guard without the helper lock, for parts that have their own.
@@ -286,7 +312,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
-	go serveNotices(c, h.bt, h.notes)
+	go serveNotices(c, h.bt, h.notes, h.remind)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -384,6 +410,7 @@ func main() {
 	h.boot.ensure() // warm up: the first package manager query is slow
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
+	h.remind = newReminder(h.sleep)
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
 
@@ -433,6 +460,7 @@ func main() {
 			h.night.stop(e, h.busiest)
 			h.mu.Unlock()
 			h.bt.stop()
+			h.remind.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return
 		case <-fast.C:
@@ -448,6 +476,7 @@ func main() {
 			if n%4 == 0 {
 				h.minute(b)
 				go h.notes.setBusy(h.bat.screen.on || onCharger(b.status, b.online) || h.bt.calling())
+				h.remindSleeping(time.Now().Unix())
 			}
 			h.mu.Unlock()
 		}

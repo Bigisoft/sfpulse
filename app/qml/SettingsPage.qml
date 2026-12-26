@@ -8,7 +8,7 @@ Page {
 
     property var updateChecks    // the ConfigurationValue of the main window
 
-    onStatusChanged: if (status === PageStatus.Activating) { bluetooth.load(); drain.load() }
+    onStatusChanged: if (status === PageStatus.Activating) { bluetooth.load(); drain.load(); asleep.load() }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -31,6 +31,12 @@ Page {
                 name: "DrainWarnings"
                 text: qsTr("Drain warnings")
                 description: qsTr("A notice when an app is unusually busy or the battery drains unusually fast with the screen off. At most one a day for each app. Pulse learns what is usual on this phone.")
+            }
+            ServiceSwitch {
+                id: asleep
+                name: "SleepReminders"
+                text: qsTr("Reminders of sleeping apps")
+                description: qsTr("Tells you once when an app you stopped in Pulse has been asleep for a day, as it shows no notifications.")
             }
             TextSwitch {
                 automaticCheck: false
