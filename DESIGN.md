@@ -260,6 +260,7 @@ Rules of the tab idiom (copied from Clock):
 - `Page` > `SilicaFlickable` > `Column`: `PageHeader { title; description }`, icon, hero labels, `SectionHeader`, split bar (one track with two fills: `highlightColor` for screen-on time, `secondaryHighlightColor` for background time) with two captions, `DetailItem` rows, `Button`.
 - **Stop**: the page's own `ConfirmBar` ("Stopping <name>", tap to undo), then `app.stopApp(id)` and `pageStack.pop()`. The button is `enabled: running && !locked`; when not running the caption under it reads "Not running", or "Asleep until you open it, no notifications until then" for an Android app kept asleep (Battery rows show "Asleep" in their secondary line). Protected: button hidden, `icon-s-secure` plus "System component".
 - For Android apps one extra `TextSwitch` "Allow to start at boot" bound to the same `SetStartup` call as the Startup tab.
+- Under it, for Android apps, **Background use** (`BackgroundUse.qml`, also shown on the system Settings page of the app): a `ComboBox` with Android's three choices and the current one as its value. It reads on open, when the page or window comes back to the front and after each change, never on a timer (each read is one attach to Android). Without an answer it is disabled and says why.
 - Data: `Detail(id)` once on open and every 3 s while the page is active.
 - Pulley: none (one action, and it is the button).
 
@@ -374,6 +375,9 @@ Detail(id) ->
 StopApp(id)                      -> { "ok": true }   id may be "a:*" for all Android apps
 ServiceAction(id, action)        -> { "ok": true }   action = "stop" | "restart"; refuse locked ones
 SetStartup(id, on)               -> { "ok": true, "on": true }   returns the state now in effect
+BackgroundUse(id)                -> { ok, state: unrestricted|optimized|restricted|unclear, listed, asleep, fixed, canRestrict,
+                                      code: ""|not-running|system|no-answer|refused, error }   asleep: state is the choice it wakes up to
+SetBackgroundUse(id, choice)     -> the same, as Android reports it after the change
 BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }
 Temperatures()                   -> { ok, hottest: item, groups: [id], groupNames: [name], items: [{ id, name, desc, group, tempC, level: normal|warm|hot, sensors }] }
 ```
