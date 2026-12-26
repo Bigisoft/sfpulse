@@ -45,6 +45,12 @@ type nightApp struct {
 	Secs float64 `json:"secs"`
 }
 
+type nightLoad struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Bytes int64  `json:"bytes"`
+}
+
 type nightRec struct {
 	Start    int64              `json:"start"`
 	End      int64              `json:"end"`
@@ -60,6 +66,8 @@ type nightRec struct {
 	Android  bool               `json:"android"` // Android support was running
 	Busy     []nightApp         `json:"busy"`    // set when the night is over
 	CPU      map[string]float64 `json:"cpu,omitempty"`
+	Loads    []nightLoad        `json:"loads,omitempty"` // data, set when the night is over
+	Data     map[string]int64   `json:"data,omitempty"`
 }
 
 type nightStore struct {
@@ -133,6 +141,20 @@ func (r *nightRec) over(now int64) bool {
 	return now-r.End > limit || now < r.End
 }
 
+// addData takes in the bytes apps moved with the screen off.
+func (n *nightTracker) addData(use map[string]int64) {
+	r := n.st.Cur
+	if r == nil || !n.off {
+		return
+	}
+	if r.Data == nil {
+		r.Data = map[string]int64{}
+	}
+	for id, b := range use {
+		r.Data[id] += b
+	}
+}
+
 // addNight adds a rest to the nights. Of two in the same night, with a longer
 // time awake in between, the longer one is the night.
 func addNight(all []nightRec, r nightRec) []nightRec {
@@ -155,7 +177,7 @@ func (n *nightTracker) finish() {
 	if !r.isNight() {
 		return
 	}
-	r.CPU = nil
+	r.CPU, r.Data = nil, nil
 	n.st.Nights = addNight(n.st.Nights, *r)
 	if len(n.st.Nights) > maxNights {
 		n.st.Nights = append([]nightRec(nil), n.st.Nights[len(n.st.Nights)-maxNights:]...)
@@ -257,17 +279,18 @@ func (n *nightTracker) minute(now int64, screenSecs float64, charger, android bo
 // ---------- reply ----------
 
 type nightJSON struct {
-	Start    int64      `json:"start"`
-	End      int64      `json:"end"`
-	Charged  bool       `json:"charged"`
-	Lost     int        `json:"lost"`     // % of the battery, -1 when not known
-	Rate     float64    `json:"rate"`     // % per hour
-	SleptPct float64    `json:"sleptPct"` // -1 when not known
-	Woken    int64      `json:"woken"`
-	Blocked  int64      `json:"blocked"`
-	Android  bool       `json:"android"`
-	WokenBy  []wokenRow `json:"wokenBy"`
-	Busy     []nightApp `json:"busy"`
+	Start    int64       `json:"start"`
+	End      int64       `json:"end"`
+	Charged  bool        `json:"charged"`
+	Lost     int         `json:"lost"`     // % of the battery, -1 when not known
+	Rate     float64     `json:"rate"`     // % per hour
+	SleptPct float64     `json:"sleptPct"` // -1 when not known
+	Woken    int64       `json:"woken"`
+	Blocked  int64       `json:"blocked"`
+	Android  bool        `json:"android"`
+	WokenBy  []wokenRow  `json:"wokenBy"`
+	Busy     []nightApp  `json:"busy"`
+	Loads    []nightLoad `json:"loads"`
 }
 
 type nightReply struct {
@@ -289,7 +312,7 @@ func (r nightRec) rate() float64 {
 
 func (r nightRec) reply() nightJSON {
 	j := nightJSON{Start: r.Start, End: r.End, Charged: r.Charged, SleptPct: -1, Woken: r.Woken, Blocked: r.Blocked,
-		Android: r.Android, WokenBy: wokenBy(r.Sources), Busy: r.Busy}
+		Android: r.Android, WokenBy: wokenBy(r.Sources), Busy: r.Busy, Loads: r.Loads}
 	if !r.Charged && !r.lossKnown() {
 		j.Lost = -1
 	} else if !r.Charged && r.StartPct > r.EndPct {
@@ -298,6 +321,9 @@ func (r nightRec) reply() nightJSON {
 	}
 	if r.Counted >= 600 {
 		j.SleptPct = round1(math.Min(100, r.Slept/r.Counted*100))
+	}
+	if j.Loads == nil {
+		j.Loads = []nightLoad{}
 	}
 	if j.Busy == nil {
 		j.Busy = []nightApp{}
@@ -320,7 +346,7 @@ func (n *nightTracker) reply(now int64) nightReply {
 		} else if all[i].lossKnown() {
 			rates = append(rates, all[i].rate())
 		}
-		j.WokenBy, j.Busy = nil, nil
+		j.WokenBy, j.Busy, j.Loads = nil, nil, nil
 		rep.Nights = append(rep.Nights, j)
 	}
 	if len(rates) >= usualFrom {

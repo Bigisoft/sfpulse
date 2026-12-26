@@ -36,6 +36,9 @@ ApplicationWindow {
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
     property var btDevices: []           // Bluetooth devices with a battery level, last BluetoothBattery() reply
+    property bool btKnown: false         // the service has answered, or failed to
+    property bool nightKnown: false
+    property var dataUse: null           // last good DataUse() reply
     property var night: null             // last good Night() reply
     property var appsInfo: null          // last Apps() reply without the list
     property alias appsSort: settings.appsSort
@@ -190,7 +193,8 @@ ApplicationWindow {
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
         if (Qt.application.active) {   // the cover does not show them
-            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : [] }, function () { btDevices = [] })
+            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : []; btKnown = true },
+                 function () { btDevices = []; btKnown = true })
             refreshNight()
         }
         if (showPrev)
@@ -249,7 +253,17 @@ ApplicationWindow {
         pageStack.push(Qt.resolvedUrl("SettingsPage.qml"), { updateChecks: updateChecks })
     }
     function refreshNight() {
-        call("Night", [], function (r) { night = r.ok ? r : null }, function () { night = null })
+        call("Night", [], function (r) { night = r.ok ? r : null; nightKnown = true },
+             function () { night = null; nightKnown = true })
+    }
+    function rateText(r) {
+        return r <= 0 ? "" : qsTr("%1% per hour").arg(r < 10 ? r.toFixed(1) : Math.round(r))
+    }
+    function openDrain() {
+        pageStack.push(Qt.resolvedUrl("DrainPage.qml"))
+    }
+    function openBluetooth() {
+        pageStack.push(Qt.resolvedUrl("BluetoothPage.qml"))
     }
     function openNight() {
         pageStack.push(Qt.resolvedUrl("NightPage.qml"))
@@ -324,7 +338,35 @@ ApplicationWindow {
         netConnCount = total
         syncModel(netModel, rows, "key")
     }
+    function refreshData() {
+        call("DataUse", [], function (r) { dataUse = r.ok ? r : null }, function () { dataUse = null })
+    }
+    function dataTotal(u) { return u[0] + u[1] }
+    function dataText(b) {
+        return b >= 1e9 ? qsTr("%1 GB").arg((b / 1e9).toFixed(1))
+             : b >= 1e7 ? qsTr("%1 MB").arg(Math.round(b / 1e6))
+             : b >= 1e6 ? qsTr("%1 MB").arg((b / 1e6).toFixed(1))
+             : b >= 1000 ? qsTr("%1 KB").arg(Math.round(b / 1000))
+             : b > 0 ? qsTr("under 1 KB") : qsTr("none")
+    }
+    function dataFor(id) {
+        for (var i = 0; dataUse && i < dataUse.apps.length; i++)
+            if (dataUse.apps[i].id === id)
+                return dataUse.apps[i]
+        return null
+    }
+    function dayText(d) {
+        var p = d.split("-")
+        return Qt.formatDate(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])), "d MMM")
+    }
+    function openData() {
+        pageStack.push(Qt.resolvedUrl("DataPage.qml"))
+    }
+    function openDataApp(id) {
+        pageStack.push(Qt.resolvedUrl("DataAppPage.qml"), { appId: id })
+    }
     function refreshNetwork() {
+        refreshData()
         call("Network", [], function (r) {
             if (!r.ok)
                 return

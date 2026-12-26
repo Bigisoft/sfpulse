@@ -70,6 +70,17 @@ original() {
   original_lists "$1" "$2"
   echo "ok: $1"
 }
+# what the service has recorded, the last night for example, survives updates
+DATA=/var/lib/sfpulse
+recorded() {
+  for f in battery nights bluetooth; do echo "{\"$f\":1}" > $DATA/$f.json; done
+}
+still_recorded() {
+  for f in battery nights bluetooth; do
+    [ "$(cat $DATA/$f.json)" = "{\"$f\":1}" ] || { echo "FAILED: $1: $f.json is lost"; exit 1; }
+  done
+  echo "ok: $1: the recorded data is there"
+}
 sfpulse() { rpm "$@" --nodeps --ignorearch "$RPM"; }
 old_sfpulse() { # stands in for a version that knows nothing of the page
   cat > "$W/old.spec" <<EOF
@@ -117,6 +128,7 @@ rpm -i --nodeps "$W"/build/RPMS/noarch/fake*-1-*.rpm
 original "before" 1
 sfpulse -i
 has_block "after the install"
+recorded
 rpm -U --nodeps "$W"/build/RPMS/noarch/fakepage-2-*.rpm
 rpm -U --nodeps "$W"/build/RPMS/noarch/fakelist1-2-*.rpm
 rpm -U --nodeps "$W"/build/RPMS/noarch/fakelist2-2-*.rpm
@@ -125,8 +137,10 @@ sfpulse -U --replacepkgs
 has_block "after installing the package again"
 rpm -U --nodeps --ignorearch "$NEWER"
 has_block "after an update of Pulse"
+still_recorded "after an update of Pulse"
 sfpulse -U --oldpackage
 has_block "after going back one version"
+still_recorded "after going back one version"
 rpm -U --nodeps --oldpackage "$OLD"
 original "after going back to a version without it" 2
 sfpulse -U
@@ -138,6 +152,7 @@ sfpulse -U
 has_block "after the update from 1.7"
 rpm -e --nodeps sfpulse
 original "after the removal" 2
+[ ! -e $DATA ] || { echo "FAILED: after the removal: $DATA is still there"; exit 1; }
 sfpulse -i
 rpm -e --nodeps sfpulse
 original "after another round" 2

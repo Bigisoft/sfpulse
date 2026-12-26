@@ -563,6 +563,10 @@ func (h *helper) minute(b batReading) {
 	if charging {
 		h.drain.minute(drainMinute{now: now, charging: true})
 	}
+	h.readData(h.night.off)
+	if h.data != nil {
+		h.data.t.prune()
+	}
 	if hadPrev {
 		cpu := map[string]float64{}
 		android := live[idAndroidSys]

@@ -30,6 +30,10 @@ jobs:
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
           go test ./...
+          go test -race -count=1 ./...
+          # counting data needs root: the real programs in the runner's kernel
+          go test -c -o "$RUNNER_TEMP/helper.test" . && sudo "$RUNNER_TEMP/helper.test" -test.v -test.run 'TestBPF(Counts|Goes)' | tee "$RUNNER_TEMP/bpf.txt"
+          ! grep -q -- '--- SKIP' "$RUNNER_TEMP/bpf.txt"
           set -o pipefail
           # the phone's shell tools are BusyBox: the scripts once more with those
           mkdir "$RUNNER_TEMP/busybox" && busybox --install -s "$RUNNER_TEMP/busybox"

@@ -11,7 +11,6 @@ Page {
     readonly property bool asleep: !!d && d.asleep
     onAsleepChanged: backgroundUse.load()
     readonly property bool special: appId === "screen" || appId === "standby"
-    readonly property bool mono: !d || d.icon.length === 0 || d.icon.indexOf("icon-m-") === 0
 
     function load() {
         app.call("Detail", [{ "type": "s", "value": appId }], function (r) {
@@ -28,6 +27,13 @@ Page {
         triggeredOnStart: true
         running: page.status === PageStatus.Active && Qt.application.active
         onTriggered: page.load()
+    }
+    Timer {
+        interval: 30000
+        repeat: true
+        triggeredOnStart: true
+        running: page.status === PageStatus.Active && Qt.application.active
+        onTriggered: app.refreshData()
     }
     Component.onCompleted: load()
 
@@ -47,23 +53,12 @@ Page {
                 description: page.d && !page.special ? app.plain(page.d.desc) : ""
             }
 
-            Item {
-                width: parent.width
-                height: Theme.iconSizeLauncher
-                Image {
-                    anchors.centerIn: parent
-                    width: Theme.iconSizeLauncher; height: width
-                    sourceSize { width: width; height: height }
-                    source: page.d && !page.mono ? app.iconUrl(page.d.icon, page.d.kind) : ""
-                    asynchronous: true
-                }
-                HighlightImage {
-                    anchors.centerIn: parent
-                    width: Theme.iconSizeLauncher; height: width
-                    sourceSize { width: width; height: height }
-                    source: page.d && page.mono ? app.iconUrl(page.d.icon, page.d.kind) : ""
-                    color: Theme.primaryColor
-                }
+            AppIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Theme.iconSizeLauncher
+                icon: page.d ? page.d.icon : ""
+                kind: page.d ? page.d.kind : ""
+                opacity: page.d ? 1 : 0   // its place is kept
             }
 
             Label {
@@ -171,6 +166,14 @@ Page {
                 visible: !page.special
                 label: qsTr("Estimated use")
                 value: page.d ? qsTr("%1 mAh").arg(Math.round(page.d.mah)) : ""
+            }
+
+            SummaryRow {
+                readonly property var use: app.dataFor(page.appId)
+                visible: !!use
+                label: qsTr("Data today")
+                value: use ? app.dataText(app.dataTotal(use.today)) : ""
+                onClicked: app.openDataApp(page.appId)
             }
 
             SectionHeader { text: qsTr("Now"); visible: !page.special && !!page.d && page.d.running }

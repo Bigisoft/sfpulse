@@ -15,29 +15,18 @@ ListItem {
     property bool locked                 // protected: cannot be stopped
     readonly property bool muted: kind === "screen" || kind === "standby" || kind === "system"
 
-    // icon-m-* theme icons are monochrome and get ambience colouring; everything else is a full colour app icon
-    readonly property bool mono: icon.length === 0 || icon.indexOf("icon-m-") === 0
-    readonly property string iconUrl: icon.length === 0
-            ? "image://theme/" + (kind === "android" ? "icon-m-android" : kind === "sailfish" ? "icon-m-sailfish" : "icon-m-setting")
-            : icon.charAt(0) === "/" ? "file://" + icon : "image://theme/" + icon
-
     contentHeight: body.height + 2 * Theme.paddingMedium
 
-    Image {
+    AppIcon {
         id: appIcon
         x: Theme.horizontalPageMargin
         anchors.verticalCenter: body.verticalCenter
-        width: Theme.iconSizeMedium; height: width
-        sourceSize { width: width; height: height }
-        source: item.mono ? "" : item.iconUrl
-        asynchronous: true
-        opacity: item.highlighted ? Theme.opacityHigh : 1
-    }
-    HighlightImage {
-        anchors.centerIn: appIcon
-        source: item.mono ? item.iconUrl : ""
+        width: Theme.iconSizeMedium
+        icon: item.icon
+        kind: item.kind
         highlighted: item.highlighted
-        color: item.muted ? Theme.secondaryColor : Theme.primaryColor
+        tint: item.muted ? Theme.secondaryColor : Theme.primaryColor
+        opacity: item.highlighted && !mono ? Theme.opacityHigh : 1
     }
 
     Column {
