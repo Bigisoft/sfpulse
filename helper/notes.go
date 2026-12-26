@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/binary"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -14,7 +15,10 @@ import (
 // back. A note waits while there is no session or the home screen does not
 // answer.
 
-const noteKeep = 12 * 3600 // seconds a note may wait
+const (
+	noteKeep  = 12 * 3600 // seconds a note may wait
+	noteTries = 5
+)
 
 // appBusName is the Pulse app itself on the session bus; a call to it starts
 // the app when it is not running (app/org.sfpulse.app.service).
@@ -30,17 +34,23 @@ type note struct {
 	icon        string
 	open        string       // what a tap on the notice itself calls
 	actions     []noteAction // more buttons
+	patient     bool         // waits until the phone is neither in use, charging nor in a call
 	at          int64
+	key         string // finds it again in the home screen's list
+	tries       int
 }
 
 type notePoster interface {
 	post(n note) error
+	// listed tells whether the home screen has the note
+	listed(key string) (bool, error)
 }
 
 type noteBox struct {
 	mu      sync.Mutex
 	now     func() int64
 	out     notePoster // nil while there is no session
+	busy    bool       // patient notes wait
 	waiting []note
 }
 
@@ -52,6 +62,7 @@ func (b *noteBox) add(n note) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n.at = b.now()
+	n.key = fmt.Sprintf("%d %s", time.Now().UnixNano(), n.title)
 	b.waiting = append(b.waiting, n)
 	b.flush()
 }
@@ -72,16 +83,50 @@ func (b *noteBox) dropPoster(p notePoster) {
 	}
 }
 
+// setBusy says whether the phone is in use, charging or in a call.
+func (b *noteBox) setBusy(on bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.busy = on
+	b.flush()
+}
+
 func (b *noteBox) flush() {
-	for b.out != nil && len(b.waiting) > 0 {
-		if n := b.waiting[0]; b.now()-n.at <= noteKeep {
-			if err := b.out.post(n); err != nil {
-				log.Printf("notice: %v (trying again)", err)
-				return
+	if b.out == nil {
+		return
+	}
+	var rest []note
+	failed := false
+	for _, n := range b.waiting {
+		if b.now()-n.at > noteKeep {
+			continue
+		}
+		if !failed && !(n.patient && b.busy) {
+			err := b.send(&n)
+			if err == nil {
+				continue
+			}
+			failed = true // the session side starts over
+			log.Printf("notice: %v", err)
+			if n.tries >= noteTries {
+				continue
 			}
 		}
-		b.waiting = b.waiting[1:]
+		rest = append(rest, n)
 	}
+	b.waiting = rest
+}
+
+// send shows a note. A call that failed may still have come through, when the
+// home screen was only slow, so a second try looks first.
+func (b *noteBox) send(n *note) error {
+	n.tries++
+	if n.tries > 1 {
+		if there, err := b.out.listed(n.key); err != nil || there {
+			return err
+		}
+	}
+	return b.out.post(*n)
 }
 
 // remoteAction is a D-Bus call the home screen makes for a tap.

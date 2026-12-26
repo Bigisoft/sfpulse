@@ -19,6 +19,7 @@ const (
 	notifyPath  = "/org/freedesktop/Notifications"
 	notifyOwner = "sfpulse-bluetooth" // marks the Bluetooth notices, to find them again
 	noteOwner   = "sfpulse-notes"     // and the ones that stay as they are (notes.go)
+	noteKeyHint = "x-sfpulse-note"
 	btIcon      = "icon-m-bluetooth"
 )
 
@@ -65,8 +66,26 @@ func (s *sessionNotices) send(owner, icon string, id uint32, summary, body strin
 // the home screen makes.
 func (s *sessionNotices) post(n note) error {
 	actions, hints := n.wire()
+	hints[noteKeyHint] = dbus.MakeVariant(n.key)
 	_, err := s.send(noteOwner, n.icon, 0, n.title, n.body, actions, hints)
 	return err
+}
+
+func (s *sessionNotices) listed(key string) (bool, error) {
+	var list []listedNotice
+	if err := s.call("GetNotifications", noteOwner).Store(&list); err != nil {
+		select {
+		case s.failed <- struct{}{}:
+		default:
+		}
+		return false, err
+	}
+	for _, l := range list {
+		if k, _ := l.Hints[noteKeyHint].Value().(string); k == key {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (n note) wire() (actions []string, hints map[string]dbus.Variant) {

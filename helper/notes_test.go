@@ -8,6 +8,7 @@ import (
 
 type fakePoster struct {
 	fail  bool
+	slow  bool // shows it, but answers too late
 	notes []note
 }
 
@@ -16,7 +17,60 @@ func (f *fakePoster) post(n note) error {
 		return errors.New("no answer")
 	}
 	f.notes = append(f.notes, n)
+	if f.slow {
+		return errors.New("too late")
+	}
 	return nil
+}
+
+func (f *fakePoster) listed(key string) (bool, error) {
+	for _, n := range f.notes {
+		if n.key == key {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func TestNotesSlowHomeScreen(t *testing.T) {
+	b := newNoteBox()
+	u := &fakePoster{slow: true}
+	b.setPoster(u)
+	b.add(note{title: "one"})
+	for i := 0; i < 5; i++ {
+		b.setPoster(u)
+	}
+	if len(u.notes) != 1 || len(b.waiting) != 0 {
+		t.Fatalf("shown %d times, waiting %d", len(u.notes), len(b.waiting))
+	}
+}
+
+func TestNotesGiveUp(t *testing.T) {
+	b := newNoteBox()
+	u := &fakePoster{fail: true}
+	b.add(note{title: "bad"})
+	for i := 0; i < noteTries; i++ {
+		b.setPoster(u)
+	}
+	if len(b.waiting) != 0 {
+		t.Fatal("tried for ever")
+	}
+}
+
+func TestNotesPatient(t *testing.T) {
+	b := newNoteBox()
+	u := &fakePoster{}
+	b.setPoster(u)
+	b.setBusy(true)
+	b.add(note{title: "patient", patient: true})
+	b.add(note{title: "now"})
+	if len(u.notes) != 1 || u.notes[0].title != "now" {
+		t.Fatalf("shown: %+v", u.notes)
+	}
+	b.setBusy(false)
+	if len(u.notes) != 2 {
+		t.Fatalf("shown: %+v", u.notes)
+	}
 }
 
 func TestNotesWaitForTheSession(t *testing.T) {

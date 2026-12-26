@@ -447,6 +447,7 @@ func main() {
 			h.bat.sampleCurrent(st, cur, online)
 			if n%4 == 0 {
 				h.minute(b)
+				go h.notes.setBusy(h.bat.screen.on || onCharger(b.status, b.online) || h.bt.calling())
 			}
 			h.mu.Unlock()
 		}

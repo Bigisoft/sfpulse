@@ -107,42 +107,78 @@ func TestDrainOldMinutesDoNotCount(t *testing.T) {
 	d.want()
 }
 
+// days lets days pass: quiet hours and then one busy hour each.
+func (d *drainTest) days(n, quiet int, app string, idle, idleRate, busy, busyRate float64) (warned int) {
+	for i := 0; i < n; i++ {
+		d.run(quiet*60, app, idle, idleRate)
+		d.run(60, app, busy, busyRate)
+		d.now += int64(23-quiet) * 3600
+		d.step(drainMinute{charging: true}, app, 0, 0)
+		d.now -= 60
+	}
+	warned = len(d.got)
+	d.got = nil
+	return
+}
+
 func TestDrainLearnsPerApp(t *testing.T) {
 	d := newDrainTest(t)
-	d.run(30*drainKnown, "a:heavy", 0.4, 1) // below the start limit: this is normal for it
+	d.days(drainKnown, 8, "a:heavy", 0.01, 0.3, 0.4, 1) // below the start limit: normal for it
+	d.run(30, "a:heavy", 0.7, 1)                        // would be over the start limit
 	d.want()
-	d.run(30, "a:heavy", 0.7, 1) // would be over the start limit
-	d.want()
-	d.run(30*drainKnown, "a:light", 0.01, 1)
-	d.want()
+	d = newDrainTest(t)
+	d.days(drainKnown, 8, "a:light", 0.01, 0.3, 0.02, 1)
 	d.run(30, "a:light", 0.3, 1) // below the start limit, but far from normal for it
 	d.want("a:light")
 }
 
-func TestDrainStuckIsAlwaysFound(t *testing.T) {
+func TestDrainOneQuietNightTeachesNothing(t *testing.T) {
 	d := newDrainTest(t)
-	d.run(30*drainKnown, "a:heavy", 0.45, 1)
-	d.run(30, "a:heavy", 1, 1)
-	d.want("a:heavy")
+	d.run(20*60, idAndroidSys, 0.01, 0.3)
+	d.run(60, idAndroidSys, 0.3, 4)
+	d.want()
+	d.days(drainKnown, 8, idAndroidSys, 0.01, 0.3, 0.02, 0.3)
+	d.run(30, idAndroidSys, 0.4, 1) // it works for all Android apps
+	d.want()
+}
+
+func TestDrainDailyHabitBecomesNormal(t *testing.T) {
+	d := newDrainTest(t)
+	d.days(10, 16, "a:x", 0.005, 0.3, 0.005, 0.3)
+	if n := d.days(10, 16, "a:x", 0.005, 0.3, 0.3, 1); n < 1 || n > 5 {
+		t.Fatalf("app warnings in ten days of a new habit: %d", n)
+	}
+	if n := d.days(20, 16, "a:x", 0.005, 0.3, 0.3, 1); n != 0 {
+		t.Fatalf("still %d app warnings later", n)
+	}
+	if n := d.days(10, 16, "a:x", 0.005, 0.3, 0.1, 6); n < 1 || n > 5 {
+		t.Fatalf("battery warnings in ten days of a new habit: %d", n)
+	}
+	if n := d.days(20, 16, "a:x", 0.005, 0.3, 0.1, 6); n != 0 {
+		t.Fatalf("still %d battery warnings later", n)
+	}
 }
 
 func TestDrainOneBadNightIsNotNormal(t *testing.T) {
 	d := newDrainTest(t)
-	d.run(30*drainKnown, "a:light", 0.01, 0.3)
+	d.days(10, 8, "a:light", 0.01, 0.3, 0.01, 0.3)
 	d.run(10*60, "a:light", 1, 1)
 	d.want("a:light")
 	d.now += 24 * 3600
 	d.run(30, "a:light", 0.3, 1)
 	d.want("a:light")
-	// a change that stays is taken as normal after some days
-	for i := 0; i < 10; i++ {
-		d.now += 24 * 3600
-		d.run(60, "a:light", 0.3, 1)
-	}
+}
+
+func TestDrainLimitsStayInReach(t *testing.T) {
+	d := newDrainTest(t)
+	d.days(30, 8, "a:heavy", 0.01, 2, 0.45, 8)
 	d.got = nil
+	d.run(30, "a:heavy", 1, 8)
+	d.want("a:heavy")
+	d.days(1, 1, "a:x", 0.01, 1, 0.01, 1)
 	d.now += 24 * 3600
-	d.run(60, "a:light", 0.3, 1)
-	d.want()
+	d.run(60, "a:x", 0.01, 15)
+	d.want("")
 }
 
 func TestDrainBattery(t *testing.T) {
@@ -156,13 +192,25 @@ func TestDrainBattery(t *testing.T) {
 	d.want()
 
 	d = newDrainTest(t)
-	d.run(60*drainKnown, "a:x", 0.01, 0.3)
-	d.want()
+	d.days(drainKnown, 8, "a:x", 0.01, 0.3, 0.01, 0.3)
 	d.run(60, "a:x", 0.01, 3.5) // under the start limit, over what is learned
 	if len(d.got) != 1 || d.got[0].usual != 0.3 {
 		t.Fatalf("figures: %+v", d.got)
 	}
 	d.want("")
+}
+
+func TestDrainWhileAsleep(t *testing.T) {
+	d := newDrainTest(t)
+	d.now += 2 * 3600 // one interval; the screen came on at its end
+	d.got = d.minute(drainMinute{now: d.now, dt: 2 * 3600, screen: 20, lost: 0.4, gauge: 15})
+	if len(d.got) != 1 || d.got[0].rate != 7.5 {
+		t.Fatalf("found: %+v", d.got)
+	}
+	d = newDrainTest(t)
+	d.now += 2 * 3600
+	d.got = d.minute(drainMinute{now: d.now, dt: 2 * 3600, lost: 0.4, gauge: 2})
+	d.want()
 }
 
 func TestDrainBatteryNeedsTheGauge(t *testing.T) {
@@ -212,8 +260,8 @@ func TestDrainForgetsApps(t *testing.T) {
 	if d.st.Apps["a:gone"] != nil || d.st.Apps["a:here"] == nil {
 		t.Fatalf("kept: %v", d.st.Apps)
 	}
-	if n := len(d.st.Apps["a:here"].Normal); n != 2 {
-		t.Fatalf("values: %d", n)
+	if n := d.st.Apps["a:here"].Days; len(n) != 1 || n[0].Runs != 2 {
+		t.Fatalf("days: %+v", n)
 	}
 }
 
