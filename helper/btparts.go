@@ -24,6 +24,14 @@ import (
 //     charge lasts for several hours. A reading counts for about as long.
 //   - Only in silence: no music, call or recording. Any of them ends a visit
 //     at once; that visit is tried again later and is no failure.
+//   - Only when the sound connection stands: its services are resolved and, for
+//     music, its channel is there, at two looks in a row (settled).
+//   - Another part of the phone can hold the radio, for example an Android app
+//     that waits for a device that is not there. BlueZ then refuses a connect
+//     at once, but for short gaps. The connect is tried again and again for a
+//     little longer than the longest wait seen (connect). A radio that stays
+//     busy is no failure of the device; the next visits come at growing
+//     distances.
 //   - Which: audio devices, and of those only the ones whose low energy side
 //     offers a service in partsKinds. Two devices of the same name: neither.
 //   - Three failures in a row end it for a device. So does, at once, the loss
@@ -49,6 +57,10 @@ const (
 
 // partsTimes are the limits inside a visit; the tests use shorter ones.
 type partsTimes struct {
+	// for a busy radio: the wait between tries, what counts as refused at once,
+	// for how long to try, and when the search is long enough ago
+	again, atOnce, refused, calm time.Duration
+
 	poll, search, second, connect, services, report, caseReport, settle, guard, guardPoll, cleanup time.Duration
 }
 
@@ -64,6 +76,10 @@ var partsLimits = partsTimes{
 	guard:      2 * time.Minute,
 	guardPoll:  5 * time.Second,
 	cleanup:    5 * time.Second,
+	again:      400 * time.Millisecond,
+	atOnce:     2 * time.Second,
+	refused:    95 * time.Second, // gaps of about a second were seen every 91 seconds
+	calm:       10 * time.Second,
 }
 
 // partsKind is a kind of earbuds that reports by itself once it is listened to.
@@ -104,6 +120,7 @@ var (
 	errOther    = errors.New("not a device that tells left and right")
 	errSameName = errors.New("more than one device of that name")
 	errGone     = errors.New("the device has disconnected")
+	errBusy     = errors.New("the radio was busy")
 	errNotFound = errors.New("its low energy side did not show up")
 	errMismatch = errors.New("the levels do not fit the one the phone knows")
 )
@@ -115,6 +132,7 @@ type btReads struct {
 	Last   int64  `json:"last,omitempty"`   // start of the last visit
 	OK     bool   `json:"ok,omitempty"`     // it gave levels
 	Fails  int    `json:"fails,omitempty"`  // in a row
+	Busy   int    `json:"busy,omitempty"`   // visits in a row that did not get the radio
 	Stop   string `json:"stop,omitempty"`   // why there are no more visits: failed, lost, other
 	Lost   int    `json:"lost,omitempty"`   // times it disconnected soon after a visit
 	LostAt int64  `json:"lostAt,omitempty"` // the last of them
@@ -300,6 +318,9 @@ func (t *btTracker) visitDue(d *btDevice) bool {
 	if v.OK && v.Last > d.since {
 		wait = partsEvery
 	}
+	for i := 1; i < v.Busy && wait < partsEvery; i++ { // 10, 20, 40, 60 minutes
+		wait = min(2*wait, partsEvery)
+	}
 	return v.Stop == "" && !v.paused(now) && now-v.Last >= wait
 }
 
@@ -344,11 +365,14 @@ func (t *btTracker) endVisit(g partsTarget, err error) {
 		t.dirty = true
 		switch {
 		case err == nil:
-			v.OK, v.Fails = true, 0
+			v.OK, v.Fails, v.Busy = true, 0, 0
+		case errors.Is(err, errBusy):
+			v.Busy++
 		case errors.Is(err, errSound), errors.Is(err, errOff), errors.Is(err, errNotNow), errors.Is(err, errGone):
 		case errors.Is(err, errOther):
 			v.Stop = "other"
 		default:
+			v.Busy = 0
 			t.failed(v)
 		}
 	})
@@ -405,6 +429,9 @@ func (t *btTracker) sameConnection(g partsTarget) bool {
 // the list of devices: it is no device of its own.
 func (t *btTracker) link(g partsTarget, side string) {
 	t.do(func() {
+		if t.st.Visit != nil { // it was found anew
+			delete(t.hidden, t.st.Visit.Path)
+		}
 		t.drop(side)
 		t.hidden[side] = true
 		t.st.Visit = &btVisit{Addr: g.addr, Path: side}
@@ -469,6 +496,8 @@ type partsReader struct {
 	awake func() func() // keeps the phone from sleeping until the result is called
 
 	quiet  int    // looks in a row without sound
+	seen   int    // the connection (turn) they were at
+	unsure int    // the connection of which the log says that it does not stand
 	next   int64  // no look before
 	tidyAt int64  // no try before to end a link that is left
 	mute   bool   // that the sound state cannot be read has been logged
@@ -559,11 +588,52 @@ func (r *partsReader) step() {
 		r.quiet, r.next = 0, now+partsBusy
 		return
 	}
+	if !r.settled(g) {
+		r.quiet, r.next = 0, now+partsBusy
+		return
+	}
+	if g.turn != r.seen {
+		r.quiet, r.seen = 0, g.turn
+	}
 	if r.quiet++; r.quiet < 2 { // not in the gap between two songs
 		return
 	}
 	r.quiet = 0
 	r.visit(g)
+}
+
+// settled tells whether the sound connection stands and nobody searches. A
+// visit must not get into the way while it is still being set up.
+func (r *partsReader) settled(g partsTarget) bool {
+	l, err := r.open()
+	if err != nil {
+		return false
+	}
+	defer l.close()
+	objs, err := l.objects(r.ctx)
+	if err != nil {
+		return false
+	}
+	if stands(objs, g.path) {
+		return radioFree(objs, g.path)
+	}
+	if r.unsure != g.turn {
+		r.unsure = g.turn
+		log.Printf("bluetooth: left and right: waiting, the sound connection does not stand yet")
+	}
+	return false
+}
+
+func radioFree(objs btObjects, dev string) bool {
+	a := objs[dbus.ObjectPath(path.Dir(dev))]["org.bluez.Adapter1"]
+	return isTrue(a, "Powered") && !isTrue(a, "Discovering")
+}
+
+// stands: connected, services known and, for a device that plays music, with
+// its channel for it.
+func stands(objs btObjects, dev string) bool {
+	d := objs[dbus.ObjectPath(dev)][bluezDevice]
+	return isTrue(d, "Connected") && isTrue(d, "ServicesResolved") && (!hasUUID(d, musicUUID) || soundChannels(objs, dev) > 0)
 }
 
 func (r *partsReader) visit(g partsTarget) {
@@ -597,7 +667,9 @@ func (r *partsReader) visit(g partsTarget) {
 	before, sent := 0, false
 	levels, err := r.read(ctx, l, g, &before, &sent)
 	if why := context.Cause(ctx); why != nil && err != nil {
-		err = why
+		var s stepError
+		errors.As(err, &s)
+		err = inStep(s.step, why)
 	}
 	if err != nil {
 		log.Printf("bluetooth: left and right: %s", plainError(err))
@@ -615,7 +687,7 @@ func (r *partsReader) visit(g partsTarget) {
 }
 
 // read is the visit itself. before gets the number of sound channels the
-// device had, sent is set once the radio is used.
+// device had, sent is set while something of the visit can still disturb it.
 func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, before *int, sent *bool) (btLevels, error) {
 	none := btLevels{}
 	objs, err := l.objects(ctx)
@@ -623,24 +695,23 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 		return none, errNotNow
 	}
 	adapter := path.Dir(g.path)
-	a, d := objs[dbus.ObjectPath(adapter)]["org.bluez.Adapter1"], objs[dbus.ObjectPath(g.path)][bluezDevice]
-	if !isTrue(a, "Powered") || isTrue(a, "Discovering") || !isTrue(d, "Connected") {
+	if !radioFree(objs, g.path) || !stands(objs, g.path) {
 		return none, errNotNow
 	}
-	if !isAudio(d) {
+	if !isAudio(objs[dbus.ObjectPath(g.path)][bluezDevice]) {
 		return none, errOther
 	}
 	*before = soundChannels(objs, g.path)
 	*sent = true
 	side, err := r.search(ctx, l, objs, adapter, g)
 	if err != nil {
-		return none, err
+		return none, inStep("search", err)
 	}
 	if err := ctx.Err(); err != nil {
-		return none, err
+		return none, inStep("search", err)
 	}
 	if !r.t.sameConnection(g) {
-		return none, errGone
+		return none, inStep("search", errGone)
 	}
 	r.t.link(g, side)
 	defer func() {
@@ -648,33 +719,107 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 			r.t.unlinked()
 		}
 	}()
-	c, cancel := context.WithTimeout(ctx, r.limits.connect)
-	defer cancel()
-	if err := l.call(c, side, bluezDevice+".Connect"); err != nil {
-		return none, err
+	side, err = r.connect(ctx, l, objs, adapter, side, g, sent)
+	if err != nil {
+		return none, inStep("connect", err)
 	}
 	kind, char, err := r.service(ctx, l, side)
 	if err != nil {
-		return none, err
+		return none, inStep("services", err)
 	}
 	r.t.isKind(g)
-	reports, err := l.reports(char)
+	got, err := r.listen(ctx, l, char, kind)
 	if err != nil {
-		return none, err
-	}
-	c, cancel = context.WithTimeout(ctx, r.limits.report)
-	defer cancel()
-	if err := l.call(c, char, "org.bluez.GattCharacteristic1.StartNotify"); err != nil {
-		return none, err
-	}
-	got, err := collect(ctx, reports, kind.read, r.limits)
-	if err != nil {
-		return none, err
+		return none, inStep("report", err)
 	}
 	if !plausible(got, g.single) {
-		return none, errMismatch
+		return none, inStep("report", errMismatch)
 	}
 	return got, nil
+}
+
+// listen has the low energy side report and takes the first valid report.
+func (r *partsReader) listen(ctx context.Context, l partsLink, char string, kind partsKind) (btLevels, error) {
+	reports, err := l.reports(char)
+	if err != nil {
+		return btLevels{}, err
+	}
+	c, cancel := context.WithTimeout(ctx, r.limits.report)
+	defer cancel()
+	if err := l.call(c, char, "org.bluez.GattCharacteristic1.StartNotify"); err != nil {
+		return btLevels{}, err
+	}
+	return collect(ctx, reports, kind.read, r.limits)
+}
+
+// connect connects the low energy side. A refusal at once means that the
+// radio is busy: then it goes on trying. It returns the side, which may have
+// been found anew: BlueZ keeps one with a fixed address from the first try
+// on, but forgets one with a passing address after half a minute.
+func (r *partsReader) connect(ctx context.Context, l partsLink, known btObjects, adapter, side string, g partsTarget, sent *bool) (string, error) {
+	start, tries := time.Now(), 0
+	searched := start
+	for {
+		at := time.Now()
+		c, cancel := context.WithTimeout(ctx, r.limits.connect)
+		err := l.call(c, side, bluezDevice+".Connect")
+		cancel()
+		if tries++; err == nil {
+			*sent = true
+			if tries > 1 {
+				log.Printf("bluetooth: left and right: connected after %d tries in %d s", tries, int(time.Since(start).Seconds()))
+			}
+			return side, nil
+		}
+		if ctx.Err() != nil {
+			return side, ctx.Err()
+		}
+		if time.Since(at) >= r.limits.atOnce { // a real try that failed
+			*sent = true
+			if tries > 1 {
+				return side, errBusy
+			}
+			return side, err
+		}
+		// nothing has reached the device, and it has outlived the search:
+		// what happens to it from now on is not our doing
+		*sent = at.Sub(searched) <= r.limits.calm
+		if !r.t.sameConnection(g) {
+			return side, errGone
+		}
+		if time.Since(start) >= r.limits.refused {
+			return side, errBusy
+		}
+		var e dbus.Error
+		errors.As(err, &e)
+		switch e.Name {
+		case "org.bluez.Error.Failed", "org.bluez.Error.InProgress": // refused
+		case "org.bluez.Error.NotReady":
+			return side, errNotNow
+		default:
+			objs, lookErr := l.objects(ctx)
+			if lookErr != nil {
+				return side, lookErr
+			}
+			if _, there := objs[dbus.ObjectPath(side)]; there {
+				return side, err
+			}
+			*sent = true
+			found, err := r.search(ctx, l, known, adapter, g)
+			if errors.Is(err, errNotFound) {
+				return side, errBusy // it was there before
+			}
+			if err != nil {
+				return side, err
+			}
+			side, searched = found, time.Now()
+			r.t.link(g, side)
+			continue
+		}
+		if !sleepFor(ctx, r.limits.again) {
+			return side, ctx.Err()
+		}
+	}
 }
 
 // search looks for the low energy side of a device for a short time.
@@ -774,12 +919,18 @@ func isTrue(p map[string]dbus.Variant, key string) bool {
 	return b
 }
 
-// isAudio: plays sound (A2DP sink) or is a headset or hands-free device.
+const musicUUID = "0000110b-0000-1000-8000-00805f9b34fb" // A2DP sink
+
+// isAudio: plays music or is a headset or hands-free device.
 func isAudio(d map[string]dbus.Variant) bool {
+	return hasUUID(d, musicUUID) || hasUUID(d, "00001108-0000-1000-8000-00805f9b34fb") ||
+		hasUUID(d, "0000111e-0000-1000-8000-00805f9b34fb")
+}
+
+func hasUUID(d map[string]dbus.Variant, want string) bool {
 	uuids, _ := d["UUIDs"].Value().([]string)
 	for _, u := range uuids {
-		switch strings.ToLower(u) {
-		case "0000110b-0000-1000-8000-00805f9b34fb", "00001108-0000-1000-8000-00805f9b34fb", "0000111e-0000-1000-8000-00805f9b34fb":
+		if strings.EqualFold(u, want) {
 			return true
 		}
 	}
@@ -885,9 +1036,29 @@ func plausible(l btLevels, single *int) bool {
 	return *single >= low-20 && *single <= l.highest()+20
 }
 
+// stepError says in which step of a visit something went wrong.
+type stepError struct {
+	step string
+	err  error
+}
+
+func (e stepError) Error() string { return e.step + ": " + plainError(e.err) }
+func (e stepError) Unwrap() error { return e.err }
+
+func inStep(step string, err error) error {
+	if step == "" {
+		return err
+	}
+	return stepError{step, err}
+}
+
 // plainError is an error for the log; the text of one from the bus could name
 // a device.
 func plainError(err error) string {
+	var s stepError
+	if errors.As(err, &s) {
+		return s.Error()
+	}
 	var e dbus.Error
 	if errors.As(err, &e) {
 		return e.Name

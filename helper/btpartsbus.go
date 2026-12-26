@@ -191,7 +191,7 @@ func soundWatch(ctx context.Context, stop func(error)) {
 		<-read
 		_ = cmd.Wait()
 	}()
-	tick := time.NewTicker(2 * time.Second) // in case an event was missed
+	tick := time.NewTicker(5 * time.Second) // in case an event was missed
 	defer tick.Stop()
 	for {
 		if err := soundSilent(ctx); err != nil {
@@ -213,10 +213,11 @@ func soundWatch(ctx context.Context, stop func(error)) {
 // ---------- wake lock ----------
 
 // holdAwake keeps the phone from sleeping in the middle of a visit; the lock
-// ends by itself after 90 seconds. Without one BlueZ ends a search itself when
+// ends by itself after 200 seconds, longer than a visit that waits for the
+// radio. Without one BlueZ ends a search itself when
 // the phone goes to sleep.
 func holdAwake() func() {
 	const name = "sfpulse-bluetooth"
-	_ = os.WriteFile("/sys/power/wake_lock", []byte(name+" 90000000000"), 0)
+	_ = os.WriteFile("/sys/power/wake_lock", []byte(name+" 200000000000"), 0)
 	return func() { _ = os.WriteFile("/sys/power/wake_unlock", []byte(name), 0) }
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
+	"os"
 	"path"
 	"path/filepath"
 	"reflect"
@@ -31,6 +33,7 @@ type fakeBlue struct {
 	reports chan []byte
 	opened  int
 	closed  int
+	refuse  int // so many connects are refused at once, as by a busy radio
 	deaf    int // so many questions get no answer
 }
 
@@ -53,7 +56,7 @@ func device(name string, more ...string) map[string]map[string]dbus.Variant {
 }
 
 func newFakeBlue() *fakeBlue {
-	buds := device("Baseus Some Buds", "Connected", "Paired")
+	buds := device("Baseus Some Buds", "Connected", "Paired", "ServicesResolved")
 	buds[bluezDevice]["UUIDs"] = v([]string{sinkUUID})
 	return &fakeBlue{
 		objs: btObjects{
@@ -98,6 +101,18 @@ func (f *fakeBlue) call(ctx context.Context, p, method string, args ...interface
 			f.objs[p] = d
 		}
 	case "dev_side Connect":
+		if _, ok := f.objs[sidePath]; !ok {
+			f.mu.Unlock()
+			return dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject"}
+		}
+		if f.refuse > 0 {
+			f.refuse--
+			f.mu.Unlock()
+			if extra != nil {
+				_ = extra()
+			}
+			return dbus.Error{Name: "org.bluez.Error.Failed"}
+		}
 		d := f.objs[sidePath][bluezDevice]
 		d["Connected"], d["ServicesResolved"] = v(true), v(true)
 		f.objs[sidePath+"/service0001"] = map[string]map[string]dbus.Variant{
@@ -167,7 +182,8 @@ func (p *partsTest) reader() {
 	ms := time.Millisecond
 	p.r = newPartsReader(p.btTracker)
 	p.r.limits = partsTimes{poll: ms, search: 40 * ms, second: 10 * ms, connect: 200 * ms, services: 40 * ms,
-		report: 40 * ms, caseReport: 10 * ms, settle: ms, guard: 20 * ms, guardPoll: ms, cleanup: 200 * ms}
+		report: 40 * ms, caseReport: 10 * ms, settle: ms, guard: 20 * ms, guardPoll: ms, cleanup: 200 * ms,
+		again: ms, atOnce: 50 * ms, refused: 60 * ms, calm: 10 * ms}
 	p.r.open = func() (partsLink, error) { p.f.opened++; return fakeLink{p.f}, nil }
 	p.r.silent = func(context.Context) error { return p.sound }
 	p.r.awake = func() func() { return func() {} }
@@ -915,6 +931,188 @@ func TestPartsNeverAnswered(t *testing.T) {
 		p.wantList(icon, want)
 		if p.leftRightReply().Stopped {
 			t.Errorf("%s: nothing was stopped that ever worked", icon)
+		}
+	}
+}
+
+// ---------- a busy radio ----------
+
+func (p *partsTest) refuse(n int) {
+	p.f.mu.Lock()
+	p.f.refuse = n
+	p.f.mu.Unlock()
+}
+
+func TestPartsConnectWaitsForAGap(t *testing.T) {
+	p := newPartsTest(t)
+	p.refuse(5)
+	calls := p.pass(30)
+	if strings.Count(calls, "dev_side Connect") != 6 || strings.Count(calls, "StartDiscovery") != 1 {
+		t.Error(calls)
+	}
+	p.wantClean()
+	p.wantList("it got through", "Pad left 90%, right 100%")
+	if r := p.reads(); r.Busy != 0 || !r.OK {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestPartsABusyRadioIsNoFailure(t *testing.T) {
+	p := newPartsTest(t)
+	// each wait is longer, up to an hour
+	for i, wait := range []int64{30, 600, 1200, 2400, 3600, 3600} {
+		if i > 0 {
+			p.wantCalls("too early", p.pass(wait-100), "")
+			wait = 100
+		}
+		p.refuse(1 << 30)
+		if calls := p.pass(wait); strings.Count(calls, "dev_side Connect") < 3 {
+			t.Fatalf("visit %d: %s", i+1, calls)
+		}
+		p.wantClean()
+	}
+	if r := p.reads(); r.Fails != 0 || r.Stop != "" || r.Lost != 0 {
+		t.Errorf("%+v", r)
+	}
+	p.refuse(0)
+	p.pass(3700)
+	p.wantList("the radio is free again", "Pad left 90%, right 100%")
+	if r := p.reads(); r.Busy != 0 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestPartsASlowRefusalIsAFailure(t *testing.T) {
+	p := newPartsTest(t)
+	p.f.on["dev_side Connect"] = func() error {
+		time.Sleep(80 * time.Millisecond)
+		return dbus.Error{Name: "org.bluez.Error.Failed"}
+	}
+	if calls := p.pass(30); strings.Count(calls, "dev_side Connect") != 1 {
+		t.Error(calls)
+	}
+	if r := p.reads(); r.Fails != 1 || r.Busy != 0 {
+		t.Errorf("%+v", r)
+	}
+}
+
+func TestPartsWaitingForAGapEndsAtOnce(t *testing.T) {
+	for what, end := range map[string]func(p *partsTest){
+		"a call":       func(p *partsTest) { p.setCall(true) },
+		"off":          func(p *partsTest) { p.setLeftRight(false) },
+		"disconnected": func(p *partsTest) { p.f.set(padPath, bluezDevice, "Connected", false); p.disconnect() },
+	} {
+		p := newPartsTest(t)
+		p.r.limits.refused = time.Minute
+		p.refuse(1 << 30)
+		tries := 0
+		p.f.on["dev_side Connect"] = func() error {
+			if tries++; tries == 30 { // well after the search
+				end(p)
+			}
+			return nil
+		}
+		start := time.Now()
+		p.pass(30)
+		if d := time.Since(start); d > 10*time.Second || tries > 33 {
+			t.Errorf("%s: went on for %v, %d tries", what, d, tries)
+		}
+		p.wantClean()
+		if r := p.reads(); r.Fails != 0 || r.Stop != "" || r.Lost != 0 {
+			t.Errorf("%s: %+v", what, r)
+		}
+	}
+}
+
+// BlueZ forgets a device with a passing address after half a minute.
+func TestPartsSearchesAgainWhenBlueZForgot(t *testing.T) {
+	p := newPartsTest(t)
+	p.refuse(4)
+	tries := 0
+	p.f.on["dev_side Connect"] = func() error {
+		if tries++; tries == 3 {
+			p.f.mu.Lock()
+			delete(p.f.objs, sidePath)
+			p.f.found = btObjects{sidePath: device("Some Buds", "RSSI")}
+			p.f.mu.Unlock()
+		}
+		return nil
+	}
+	if calls := p.pass(30); strings.Count(calls, "StartDiscovery") != 2 || strings.Count(calls, "StopDiscovery") != 2 {
+		t.Error(calls)
+	}
+	p.wantClean()
+	p.wantList("read in the end", "Pad left 90%, right 100%")
+}
+
+func TestPartsWaitsUntilTheSoundConnectionStands(t *testing.T) {
+	for what, change := range map[string]func(p *partsTest, up bool){
+		"services": func(p *partsTest, up bool) { p.f.set(padPath, bluezDevice, "ServicesResolved", up) },
+		"channel": func(p *partsTest, up bool) {
+			p.f.mu.Lock()
+			defer p.f.mu.Unlock()
+			if delete(p.f.objs, padPath+"/fd0"); up {
+				p.f.objs[padPath+"/fd0"] = map[string]map[string]dbus.Variant{"org.bluez.MediaTransport1": {}}
+			}
+		},
+	} {
+		p := newPartsTest(t)
+		change(p, false)
+		p.wantCalls(what+" missing", p.pass(30), "")
+		p.wantCalls(what+" still missing", p.pass(100), "")
+		if r := p.reads(); r != (btReads{}) {
+			t.Errorf("%s: no visit was made: %+v", what, r)
+		}
+		change(p, true)
+		p.wantCalls(what+" there", p.pass(100), wholeVisit)
+	}
+	p := newPartsTest(t)
+	p.f.set(padPath, bluezDevice, "UUIDs", []string{"0000111e-0000-1000-8000-00805f9b34fb"})
+	p.f.mu.Lock()
+	delete(p.f.objs, padPath+"/fd0")
+	p.f.mu.Unlock()
+	p.wantCalls("a headset for calls has no music channel", p.pass(30), wholeVisit)
+}
+
+func TestPartsLooksTwiceAtTheSameConnection(t *testing.T) {
+	p := newPartsTest(t)
+	p.clock += 30
+	p.r.step()
+	p.disconnect()
+	p.connect()
+	p.clock += 30
+	p.r.step()
+	p.wantCalls("the first look was at the connection before", p.f.called(), "")
+	p.r.step()
+	p.wantCalls("the second at this one", p.f.called(), wholeVisit)
+}
+
+func TestPartsTheLogNamesTheStep(t *testing.T) {
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	for want, prepare := range map[string]func(p *partsTest){
+		"search: its low energy side did not show up": func(p *partsTest) { p.f.found = nil },
+		"connect: the radio was busy":                 func(p *partsTest) { p.refuse(1 << 30) },
+		"services: its services did not get known": func(p *partsTest) {
+			p.f.on["dev_side Connect"] = func() error { p.f.set(sidePath, bluezDevice, "ServicesResolved", false); return nil }
+		},
+		"report: it did not report left and right": func(p *partsTest) { p.f.on["char0002 StartNotify"] = nil },
+		"report: sound or a call has started": func(p *partsTest) {
+			p.f.on["char0002 StartNotify"] = func() error { p.setCall(true); return nil }
+		},
+		"report: org.bluez.Error.Failed": func(p *partsTest) {
+			p.f.on["char0002 StartNotify"] = func() error {
+				return dbus.Error{Name: "org.bluez.Error.Failed", Body: []interface{}{sideChar}}
+			}
+		},
+	} {
+		p := newPartsTest(t)
+		prepare(p)
+		out.Reset()
+		p.pass(30)
+		if !strings.Contains(out.String(), "left and right: "+want) || strings.Contains(out.String(), "dev_") {
+			t.Errorf("want %q, got %q", want, out.String())
 		}
 	}
 }
