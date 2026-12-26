@@ -2,9 +2,10 @@
 # Installs, updates and removes the built package on a throwaway machine (CI
 # only, as root) next to a stand-in for the package that owns the Settings
 # page, and checks that the page gets the block and is the original again at
-# the end. Usage: rpm/test-package.sh <sfpulse rpm>
+# the end. Usage: rpm/test-package.sh <sfpulse rpm> <the same with a higher version>
 set -eu
 RPM=$1
+NEWER=$2
 HERE=$(cd "$(dirname "$0")" && pwd)
 PAGE=/usr/share/jolla-settings/pages/some-app/page.qml
 W=$(mktemp -d)
@@ -36,9 +37,25 @@ original() {
   echo "ok: $1"
 }
 sfpulse() { rpm "$@" --nodeps --ignorearch "$RPM"; }
+old_sfpulse() { # stands in for a version that knows nothing of the page
+  cat > "$W/old.spec" <<EOF
+Name: sfpulse
+Version: 0.0.0.0
+Release: 1
+Summary: stand-in
+License: MIT
+BuildArch: noarch
+%description
+stand-in
+%files
+EOF
+  rpmbuild -bb --quiet --define "_topdir $W/build" "$W/old.spec"
+}
 
 page_package 1
 page_package 2
+old_sfpulse
+OLD=$(echo "$W"/build/RPMS/noarch/sfpulse-*.rpm)
 rpm -i --nodeps "$W"/build/RPMS/noarch/fakepage-1-*.rpm
 original "before" 1
 sfpulse -i
@@ -47,6 +64,14 @@ rpm -U --nodeps "$W"/build/RPMS/noarch/fakepage-2-*.rpm
 has_block "after an update of the page"
 sfpulse -U --replacepkgs
 has_block "after installing the package again"
+rpm -U --nodeps --ignorearch "$NEWER"
+has_block "after an update of Pulse"
+sfpulse -U --oldpackage
+has_block "after going back one version"
+rpm -U --nodeps --oldpackage "$OLD"
+original "after going back to a version without it" 2
+sfpulse -U
+has_block "after the update from a version without it"
 rpm -e --nodeps sfpulse
 original "after the removal" 2
 sfpulse -i

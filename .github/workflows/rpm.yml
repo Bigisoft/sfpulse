@@ -30,6 +30,7 @@ jobs:
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
           go test ./...
+          set -o pipefail
           # the phone's shell tools are BusyBox: the scripts once more with those
           mkdir "$RUNNER_TEMP/busybox" && busybox --install -s "$RUNNER_TEMP/busybox"
           PATH="$RUNNER_TEMP/busybox:$PATH" "$(command -v go)" test -count=1 -v -run 'SettingsPage|Background|Asleep|Sleep|Wake|Removal' . | grep -E '^(---|ok|FAIL|PASS)'
@@ -50,7 +51,11 @@ jobs:
             --define "ver $VER" rpm/sfpulse.spec
           rpm -qpil rpmbuild/RPMS/aarch64/*.rpm
       - name: Install, update and remove the RPM
-        run: sudo sh rpm/test-package.sh rpmbuild/RPMS/aarch64/*.rpm
+        run: |
+          rpmbuild -bb --quiet --target aarch64 \
+            --define "_topdir $RUNNER_TEMP/newer" --define "_sourcedir $PWD/src" \
+            --define "ver 9999" rpm/sfpulse.spec
+          sudo sh rpm/test-package.sh rpmbuild/RPMS/aarch64/*.rpm "$RUNNER_TEMP"/newer/RPMS/aarch64/*.rpm
       - name: Checksums
         run: |
           cd rpmbuild/RPMS/aarch64
