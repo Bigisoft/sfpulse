@@ -62,6 +62,8 @@ type helper struct {
 	drain *drainWatch
 	notes *noteBox
 	found []note // warnings of this minute
+
+	remind *reminder
 }
 
 // ---------- D-Bus API ----------
@@ -120,6 +122,21 @@ func (a api) WakeApp(id string) (string, *dbus.Error) {
 	if err := a.h.sleep.wake(id[2:]); err != nil {
 		return errJSON(err.Error()), nil
 	}
+	go a.h.remind.refresh()
+	return `{"ok":true}`, nil
+}
+
+// WakeReminded is WakeApp for the button of the reminder (reminder.go). The
+// home screen does not show what came back, so the reminder tells a failure.
+func (a api) WakeReminded(id string) (string, *dbus.Error) {
+	if !strings.HasPrefix(id, "a:") || !pkgRe.MatchString(id[2:]) {
+		return errJSON("unknown app"), nil
+	}
+	if err := a.h.sleep.wake(id[2:]); err != nil {
+		go a.h.remind.wakeFailed(id[2:], err.Error())
+		return errJSON(err.Error()), nil
+	}
+	go a.h.remind.refresh()
 	return `{"ok":true}`, nil
 }
 
@@ -174,6 +191,15 @@ func (a api) DrainWarnings() (string, *dbus.Error) {
 
 func (a api) SetDrainWarnings(on bool) (string, *dbus.Error) {
 	return a.unlocked("SetDrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.setOn(on)} })
+}
+
+// SleepReminders is the switch for the reminders of sleeping apps (reminder.go).
+func (a api) SleepReminders() (string, *dbus.Error) {
+	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on()} })
+}
+
+func (a api) SetSleepReminders(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on)} })
 }
 
 // unlocked is guard without the helper lock, for parts that have their own.
@@ -287,7 +313,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
-	go serveNotices(c, h.bt, h.notes)
+	go serveNotices(c, h.bt, h.notes, h.remind)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -385,6 +411,7 @@ func main() {
 	h.boot.ensure() // warm up: the first package manager query is slow
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
+	h.remind = newReminder(h.sleep)
 	go h.sleep.loop()
 	go watchBluetooth(h.bt)
 
@@ -434,6 +461,7 @@ func main() {
 			h.night.stop(e, h.busiest)
 			h.mu.Unlock()
 			h.bt.stop()
+			h.remind.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return
 		case <-fast.C:
@@ -449,6 +477,7 @@ func main() {
 			if n%4 == 0 {
 				h.minute(b)
 				h.showFound(b)
+				h.remindSleeping(time.Now().Unix())
 			}
 			h.mu.Unlock()
 		}

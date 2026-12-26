@@ -381,6 +381,9 @@ SetBackgroundUse(id, choice)     -> the same, as Android reports it after the ch
 Night()                          -> { ok, last: null or { start, end, charged, lost, rate, sleptPct, woken, blocked, android, wokenBy: [{ name, pct, raw }], busy: [{ id, name, icon, kind, secs }] }, usual, nights: [...] }   usual and sleptPct -1 when unknown; Battery() has wokenBy too
 DrainWarnings()                  -> { ok, on }   the switch for the warnings about unusual drain
 SetDrainWarnings(on)             -> the same, as it is after the change
+SleepReminders()                 -> { ok, on }   the switch for the reminders of sleeping apps
+SetSleepReminders(on)            -> the same, as it is after the change
+WakeReminded(id)                 -> WakeApp for the button of the reminder: the reminder tells a failure
 BluetoothBattery()               -> { ok, devices: [{ name, text, connected, ago }] }   connected first, then up to 3 away; ago in seconds
 BluetoothNotices()               -> { ok, on }   the switch for the notices about Bluetooth devices
 SetBluetoothNotices(on)          -> the same, as it is after the change

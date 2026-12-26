@@ -88,6 +88,22 @@ func (s *sessionNotices) listed(key string) (bool, error) {
 	return false, nil
 }
 
+// keep shows or changes the notice of the reminder, which is taken back when
+// it is no longer true.
+func (s *sessionNotices) keep(owner string, id uint32, n note, popup bool) (uint32, error) {
+	actions, hints := n.wire()
+	if !popup {
+		quiet(hints)
+	}
+	return s.send(owner, n.icon, id, n.title, n.body, actions, hints)
+}
+
+// quiet leaves the previews empty: only the entry in the events view changes.
+func quiet(hints map[string]dbus.Variant) {
+	hints["x-nemo-preview-summary"] = dbus.MakeVariant("")
+	hints["x-nemo-preview-body"] = dbus.MakeVariant("")
+}
+
 func (n note) wire() (actions []string, hints map[string]dbus.Variant) {
 	actions, hints = []string{}, map[string]dbus.Variant{}
 	add := func(name, label, remote string) {
@@ -121,9 +137,8 @@ func (s *sessionNotices) banner(text string) error {
 
 func (s *sessionNotices) notice(id uint32, summary, body string, popup bool) (uint32, error) {
 	hints := map[string]dbus.Variant{}
-	if !popup { // empty previews: only the entry in the events view changes
-		hints["x-nemo-preview-summary"] = dbus.MakeVariant("")
-		hints["x-nemo-preview-body"] = dbus.MakeVariant("")
+	if !popup {
+		quiet(hints)
 	}
 	return s.notify(id, summary, body, hints)
 }
@@ -147,36 +162,45 @@ type listedNotice struct {
 }
 
 // clear takes away what an earlier run left behind, after a crash for example.
-func (s *sessionNotices) clear() error {
-	var list []listedNotice
-	if err := s.call("GetNotifications", notifyOwner).Store(&list); err != nil {
-		return err
+// It returns what the reminder had there.
+func (s *sessionNotices) clear() (reminders []string, err error) {
+	for _, owner := range []string{notifyOwner, remindOwner} {
+		var list []listedNotice
+		if err := s.call("GetNotifications", owner).Store(&list); err != nil {
+			return nil, err
+		}
+		if owner == remindOwner {
+			for _, n := range list {
+				reminders = append(reminders, n.Summary+"\n"+n.Body)
+			}
+		}
+		for _, id := range ownNotices(list, owner) {
+			s.closeNotice(id)
+		}
 	}
-	for _, id := range ownNotices(list) {
-		s.closeNotice(id)
-	}
-	return nil
+	return reminders, nil
 }
 
-func ownNotices(list []listedNotice) []uint32 {
+func ownNotices(list []listedNotice, owner string) []uint32 {
 	var ids []uint32
 	for _, n := range list {
-		if o, _ := n.Hints["x-nemo-owner"].Value().(string); o == notifyOwner {
+		if o, _ := n.Hints["x-nemo-owner"].Value().(string); o == owner {
 			ids = append(ids, n.ID)
 		}
 	}
 	return ids
 }
 
-// serveNotices gives the tracker and the notes a way to the user for as long as this
+// serveNotices gives the tracker, the notes and the reminder a way to the user for as long as this
 // session bus connection lives and the home screen runs. When a call fails,
 // also by a home screen too busy to answer, nobody knows what the user sees:
 // then our notices are cleared and shown anew a little later.
-func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox) {
+func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) {
 	s := newSessionNotices(c)
 	drop := func() {
 		t.dropNotifier(s)
 		notes.dropPoster(s)
+		remind.dropScreen(s)
 	}
 	defer drop()
 	defer func() {
@@ -224,7 +248,8 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox) {
 		if err := c.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, notifyName).Store(&there); err != nil || !there {
 			return // its name coming up is a signal
 		}
-		if err := s.clear(); err != nil {
+		left, err := s.clear()
+		if err != nil {
 			log.Printf("bluetooth: the home screen does not answer: %v (trying again)", err)
 			again()
 			return
@@ -232,6 +257,7 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox) {
 		settle()
 		t.setNotifier(s)
 		notes.setPoster(s)
+		remind.setScreen(s, left)
 	}
 	up()
 	for {
@@ -251,6 +277,7 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox) {
 				var id, reason uint32
 				if dbus.Store(sig.Body, &id, &reason) == nil {
 					t.dismissed(id)
+					remind.dismissed(id)
 				}
 			case "org.freedesktop.DBus.NameOwnerChanged":
 				var name, before, now string
