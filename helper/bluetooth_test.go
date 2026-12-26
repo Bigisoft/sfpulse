@@ -578,7 +578,7 @@ func TestOwnNotices(t *testing.T) {
 	}}, &list); err != nil {
 		t.Fatal(err)
 	}
-	if got := ownNotices(list); !reflect.DeepEqual(got, []uint32{2}) {
+	if got := ownNotices(list, notifyOwner); !reflect.DeepEqual(got, []uint32{2}) {
 		t.Errorf("%v", got)
 	}
 	// the shape of the home screen's reply on the phone (its introspection

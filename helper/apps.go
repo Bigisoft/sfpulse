@@ -213,6 +213,17 @@ func (h *helper) sleepingReply() sleepingJSON {
 	return rep
 }
 
+// remindSleeping looks once a minute whether the reminder for sleeping apps
+// (reminder.go) is due or no longer true. The helper lock is held.
+func (h *helper) remindSleeping(now int64) {
+	names := map[string]string{}
+	for _, e := range h.sleep.list() {
+		names[e.Pkg] = cleanName(h.procs.ix.androidMeta(e.Pkg).Name)
+	}
+	// the home screen may take its time
+	go h.remind.update(now, h.bat.screen.on && !h.bt.calling(), names)
+}
+
 // ---------- StopApp ----------
 
 // keptOnStopAll: stoppable on their own, but left running by stop all.

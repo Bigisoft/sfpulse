@@ -87,10 +87,12 @@ type sleepEntry struct {
 	Restarts []int64 `json:"restarts,omitempty"` // when it was stopped again lately (unix time)
 	GaveUp   bool    `json:"gaveUp,omitempty"`   // Android keeps starting it: no longer stopped again
 	Reason   string  `json:"reason,omitempty"`   // why, when known: autofill, accessibility, notifications, keyboard
+	Remind   string  `json:"remind,omitempty"`   // the reminder after a day (reminder.go)
 }
 
 type sleepStore struct {
-	Asleep map[string]*sleepEntry `json:"asleep"`
+	Asleep    map[string]*sleepEntry `json:"asleep"`
+	RemindOff bool                   `json:"remindOff,omitempty"` // the switch for the reminders
 }
 
 type sleepMgr struct {
@@ -479,6 +481,7 @@ type sleepInfo struct {
 	Since  string
 	GaveUp bool
 	Reason string
+	Remind string
 }
 
 // list gives the sleeping packages, sorted.
@@ -487,7 +490,7 @@ func (m *sleepMgr) list() []sleepInfo {
 	defer m.mu.Unlock()
 	out := make([]sleepInfo, 0, len(m.store.Asleep))
 	for p, e := range m.store.Asleep {
-		out = append(out, sleepInfo{Pkg: p, Since: e.Since, GaveUp: e.GaveUp, Reason: e.Reason})
+		out = append(out, sleepInfo{Pkg: p, Since: e.Since, GaveUp: e.GaveUp, Reason: e.Reason, Remind: e.Remind})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Pkg < out[j].Pkg })
 	return out
