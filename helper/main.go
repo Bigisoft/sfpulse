@@ -58,6 +58,7 @@ type helper struct {
 	dns   *rdns
 	hlth  *healthStore
 	bt    *btTracker
+	night *nightTracker
 }
 
 // ---------- D-Bus API ----------
@@ -95,6 +96,11 @@ func (a api) PreviousBattery() (string, *dbus.Error) {
 // History is one record per day and per charge.
 func (a api) History() (string, *dbus.Error) {
 	return a.guard("History", func() string { return toJSON(a.h.historyReply()) })
+}
+
+// Night is the report of the last night and the nights before (night.go).
+func (a api) Night() (string, *dbus.Error) {
+	return a.guard("Night", func() string { return toJSON(a.h.night.reply(time.Now().Unix())) })
 }
 
 // Sleeping lists the Android apps kept asleep.
@@ -293,8 +299,10 @@ func (h *helper) watchScreen() error {
 		st = "on"
 	}
 	h.mu.Lock()
-	h.bat.screen.set(st != "off", time.Now().Unix())
+	now := time.Now().Unix()
+	h.bat.screen.set(st != "off", now)
 	h.mu.Unlock()
+	h.screenEdge(st != "off", now)
 	if err := h.sys.AddMatchSignal(dbus.WithMatchInterface("com.nokia.mce.signal"),
 		dbus.WithMatchMember("display_status_ind")); err != nil {
 		return err
@@ -308,8 +316,10 @@ func (h *helper) watchScreen() error {
 			}
 			v, _ := sig.Body[0].(string)
 			h.mu.Lock()
-			h.bat.screen.set(v != "off", time.Now().Unix())
+			now := time.Now().Unix()
+			h.bat.screen.set(v != "off", now)
 			h.mu.Unlock()
+			h.screenEdge(v != "off", now)
 		}
 	}()
 	return nil
@@ -354,6 +364,7 @@ func main() {
 		dns:   newRDNS(),
 		hlth:  newHealthStore(),
 		bt:    newBtTracker(btFile),
+		night: newNightTracker(nightFile),
 	}
 	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)

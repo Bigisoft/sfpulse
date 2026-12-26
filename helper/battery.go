@@ -72,6 +72,8 @@ type session struct {
 	OffTime    float64 `json:"offTime"`    // screen-off time
 	Slept      float64 `json:"slept"`      // time the phone was suspended
 	SleepFails int64   `json:"sleepFails"` // times the kernel could not suspend
+
+	Woken map[string]int64 `json:"woken,omitempty"` // what ended or prevented sleep, by the kernel's names (wakeups.go)
 }
 
 type batteryState struct {
@@ -558,6 +560,15 @@ func (h *helper) minute(b batReading) {
 	}()
 
 	charging := onCharger(b.status, b.online)
+	if hadPrev {
+		cpu := map[string]float64{}
+		android := live[idAndroidSys]
+		for id, t := range groupTicks {
+			cpu[id] = t / clkTck
+			android = android || strings.HasPrefix(id, "a:")
+		}
+		h.night.minute(now, screenSecs, charging, android, cpu)
+	}
 	if c := r.chargeTrack(now, b, charging); c != nil {
 		r.history().addCharge(*c)
 		r.saveHistory()
@@ -704,6 +715,7 @@ type batteryJSON struct {
 	OffRate         float64        `json:"offRate"`         // % per hour with the screen off
 	SleptPct        float64        `json:"sleptPct"`        // share of screen-off time the phone slept
 	SleepBlocked    int64          `json:"sleepBlocked"`    // times sleep was blocked
+	WokenBy         []wokenRow     `json:"wokenBy"`         // what ended or prevented sleep
 	Ended           bool           `json:"ended"`           // a finished period (PreviousBattery)
 	EndTime         int64          `json:"endTime"`
 	Charger         chargerJSON    `json:"charger"`
@@ -750,6 +762,7 @@ func (h *helper) period(rep *batteryJSON, s *session, b batReading, now int64) {
 	rep.OnRate, rep.OffRate = round1(on), round1(off)
 	rep.SleptPct = round1(s.sleptPct())
 	rep.SleepBlocked = s.SleepFails
+	rep.WokenBy = wokenBy(s.Woken)
 	rep.ScreenOn = int64(s.ScreenOn)
 	rep.Curve = append(rep.Curve, s.Curve...)
 	rep.Consumers = h.consumers(s, factor)
@@ -768,7 +781,7 @@ func (h *helper) batteryReply(status string, currentA int64, pct int, online boo
 	now := time.Now().Unix()
 	rep := batteryJSON{OK: true, Pct: b.pct, CapacityMah: b.fullUAh / 1000,
 		Charging: onCharger(b.status, b.online), Full: b.status == "Full",
-		Curve: [][3]float64{}, Consumers: []consumerJSON{}}
+		Curve: [][3]float64{}, Consumers: []consumerJSON{}, WokenBy: []wokenRow{}}
 	rep.Status = b.status
 	// into the battery while it charges, out of it otherwise
 	rep.CurrentMa = -b.currentA / 1000
@@ -820,7 +833,7 @@ func (h *helper) batteryReply(status string, currentA int64, pct int, online boo
 func (h *helper) previousReply() batteryJSON {
 	r := h.bat
 	b := r.last
-	rep := batteryJSON{OK: true, CapacityMah: b.fullUAh / 1000, Curve: [][3]float64{}, Consumers: []consumerJSON{}}
+	rep := batteryJSON{OK: true, CapacityMah: b.fullUAh / 1000, Curve: [][3]float64{}, Consumers: []consumerJSON{}, WokenBy: []wokenRow{}}
 	s := r.st.Prev
 	if s == nil || !s.Ended {
 		return rep
