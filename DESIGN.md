@@ -163,7 +163,10 @@ Rules of the tab idiom (copied from Clock):
 
 ## 6. Network tab
 
+One row "Data today" on top opens `DataPage` (a total per app, today or this month); an app there opens `DataAppPage` (Wi-Fi, mobile, screen off). The tab itself stays the live connections.
+
 ```
+|  Data today                            48 MB   >   |  SummaryRow
 |                           23 connections, 7 apps   |  SectionHeader
 |  [ig] Instagram (A)                           12   |  section row: icon 48, count
 |     instagram.fsof8-1.fna.fbcdn.net:443       TCP  |
@@ -350,6 +353,12 @@ Network() ->
   "apps": [ { "id": "...", "kind": "android", "name": "Instagram", "icon": "...",
               "conns": [ { "proto": "tcp", "state": "ESTABLISHED", "raddr": "157.240.9.174",
                            "rport": 443, "host": "", "lport": 51234 } ] } ] }
+
+DataUse() ->                    // bytes: [Wi-Fi, mobile, of both with the screen off]
+{ "ok": true, "available": true, "since": "2026-03-04",
+  "today": [48000000, 0, 9000000], "month": [910000000, 52000000, 200000000],
+  "apps": [ { "id": "a:org.example.chat", "name": "Chat", "icon": "...", "kind": "android",
+              "today": [12000000, 0, 3000000], "month": [80000000, 9000000, 30000000] } ] }   // id "rest" = Sailfish and system
 
 Services() ->
 { "ok": true,
