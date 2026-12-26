@@ -335,9 +335,11 @@ func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
 	}
 	starting := func() bool {
 		var a, s dbus.Variant
-		get := "org.freedesktop.DBus.Properties.Get"
-		if busCall(c, sd, path, get, sd+".Unit", "ActiveState").Store(&a) != nil ||
-			busCall(c, sd, path, get, sd+".Unit", "SubState").Store(&s) != nil {
+		// without a limit: a start must not be missed because systemd is busy
+		get := func(p string, v *dbus.Variant) error {
+			return c.Object(sd, path).Call("org.freedesktop.DBus.Properties.Get", 0, sd+".Unit", p).Store(v)
+		}
+		if get("ActiveState", &a) != nil || get("SubState", &s) != nil {
 			return false
 		}
 		active, _ := a.Value().(string)
@@ -357,11 +359,11 @@ func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
 			runBootGuard("systemd", userName, h.boot.remembered(), h.sleep.packages())
 		}()
 	}
-	was := starting()
-	if was {
-		fire() // the helper came up while App Support is starting
-	}
 	go func() {
+		was := starting()
+		if was {
+			fire() // the helper came up while App Support is starting
+		}
 		for sig := range ch {
 			news, restarted := unitSignal(o, sig, path)
 			if restarted { // it knows nothing of who had asked for signals

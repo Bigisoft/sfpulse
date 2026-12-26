@@ -68,6 +68,8 @@ type helper struct {
 
 	remind *reminder
 	data   *dataWatch
+
+	watches map[string]func(*dbus.Conn) error // still to start; the main loop's own
 }
 
 // ---------- D-Bus API ----------
@@ -297,11 +299,13 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 			return errJSON("unknown item")
 		}
 		h := a.h
-		c := h.busOf(scope)
 		h.mu.Unlock() // systemd may take a while
 		defer h.mu.Lock()
 		h.unitOp.Lock() // one switch after the other
 		defer h.unitOp.Unlock()
+		h.mu.Lock()
+		c := h.busOf(scope)
+		h.mu.Unlock()
 		now, err := setUnitStartup(c, scope, unit, on)
 		if err != nil {
 			return errJSON(err.Error())
@@ -322,13 +326,21 @@ func (h *helper) connectSystem() error {
 	h.mu.Lock()
 	h.sys = c
 	h.mu.Unlock()
-	if err := h.watchScreen(c); err != nil {
-		log.Printf("screen signals: %v", err)
-	}
-	if err := h.watchAppSupport(c); err != nil {
-		log.Printf("App Support signals: %v", err)
-	}
+	h.watches = map[string]func(*dbus.Conn) error{"screen": h.watchScreen, "App Support": h.watchAppSupport}
+	h.startWatches()
 	return nil
+}
+
+// startWatches starts what is not followed yet on this connection. What fails,
+// with a system that is too busy for example, gets its next turn in a while.
+func (h *helper) startWatches() {
+	for name, start := range h.watches {
+		if err := start(h.sys); err != nil {
+			log.Printf("%s signals: %v (trying again)", name, err)
+			continue
+		}
+		delete(h.watches, name)
+	}
 }
 
 func (h *helper) connectSession() error {
@@ -453,6 +465,8 @@ func main() {
 			if err := h.connectSystem(); err != nil {
 				log.Printf("system bus: %v (trying again)", err)
 			}
+		} else if n%4 == 0 {
+			h.startWatches()
 		}
 		select {
 		case <-stop:

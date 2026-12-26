@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -186,6 +187,13 @@ type unitRow struct {
 	JobPath                                  dbus.ObjectPath
 }
 
+// unlocked runs f, which waits for others, without the lock that is held.
+func (h *helper) unlocked(f func()) {
+	h.mu.Unlock()
+	defer h.mu.Lock()
+	f()
+}
+
 // busOf gives the bus where the systemd of a scope is; h.mu is held.
 func (h *helper) busOf(scope string) *dbus.Conn {
 	if scope == "user" {
@@ -244,12 +252,15 @@ func (h *helper) servicesReply() servicesJSON {
 	rep := servicesJSON{OK: true, Services: []serviceJSON{}}
 	addons := readAddons(reposDir)
 	var rows []serviceJSON
-	for _, s := range []src{{"system", h.sys}, {"user", h.sess}} {
-		units, err := listUnits(s.conn)
-		if err != nil {
-			continue
+	srcs := []src{{"system", h.sys}, {"user", h.sess}}
+	units := map[string][]unitRow{}
+	h.unlocked(func() {
+		for _, s := range srcs {
+			units[s.scope], _ = listUnits(s.conn)
 		}
-		for _, u := range units {
+	})
+	for _, s := range srcs {
+		for _, u := range units[s.scope] {
 			if !strings.HasSuffix(u.Name, ".service") || u.Active != "active" || u.Sub != "running" {
 				continue
 			}
@@ -345,6 +356,9 @@ func serviceAction(sys, sess *dbus.Conn, id, action string) error {
 			return nil
 		}
 		log.Printf("%s %s over D-Bus: %v", action, id, err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("systemd did not answer") // it may still do it: not twice
+		}
 	}
 	var out string
 	var err error
@@ -451,21 +465,29 @@ func findBootUnit(scope, unit string) *bootUnit {
 func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 	rep := startupReplyJSON{OK: true, Items: []startupJSON{}}
 	var core []startupJSON
-	// one limit for all questions to a systemd, which come with the lock held
-	limit := map[string]context.Context{}
-	for _, scope := range []string{"system", "user"} {
-		ctx, cancel := context.WithTimeout(context.Background(), busWait)
-		defer cancel()
-		limit[scope] = ctx
+	type found struct {
+		bootUnit
+		on bool
 	}
-	for _, b := range bootUnits() {
-		if !unitFileExists(b.scope, b.unit) {
-			continue
+	var units []found
+	buses := map[string]*dbus.Conn{"system": h.sys, "user": h.sess}
+	h.unlocked(func() {
+		all := bootUnits()
+		for _, scope := range []string{"system", "user"} {
+			ctx, cancel := context.WithTimeout(context.Background(), busWait) // for all of them
+			for _, b := range all {
+				if b.scope != scope || !unitFileExists(b.scope, b.unit) {
+					continue
+				}
+				if state, on := unitEnabled(ctx, buses[scope], b.unit); state != "" {
+					units = append(units, found{b, on})
+				}
+			}
+			cancel()
 		}
-		state, on := unitEnabled(limit[b.scope], h.busOf(b.scope), b.unit)
-		if state == "" {
-			continue
-		}
+	})
+	for _, b := range units {
+		on := b.on
 		name, icon := b.name, b.icon
 		if b.pkg != "" {
 			if a, ok := h.procs.ix.sfByID["s:"+b.pkg]; ok && a.icon != "" {
@@ -544,6 +566,9 @@ func setUnitStartup(c *dbus.Conn, scope, unit string, on bool) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), busWait)
 	defer cancel()
 	state, now := unitEnabled(ctx, c, unit)
+	if state == "" {
+		return on, nil // no answer; the command went well
+	}
 	if !on && now {
 		// say so rather than pretend: e.g. a unit without an install section
 		// that something else pulls in, or a link we could not remove

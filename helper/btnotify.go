@@ -218,7 +218,8 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 			dbus.WithMatchMember("NotificationClosed"))
 	}
 	if err != nil {
-		log.Printf("bluetooth: notices: %v", err)
+		log.Printf("bluetooth: notices: %v (joining the session bus again)", err)
+		c.Close()
 		return
 	}
 	wait := noticeRetry
