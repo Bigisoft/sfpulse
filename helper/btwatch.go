@@ -94,7 +94,7 @@ func btSnapshot(c *dbus.Conn, t *btTracker) {
 		dbus.FlagNoAutoStart).Store(&objs); err != nil {
 		objs = nil
 	}
-	devs, levels := map[string]btFacts{}, map[string]btLevels{}
+	devs, levels := map[string]btFacts{}, map[string]btLevel{}
 	for path, ifaces := range objs {
 		if p, ok := ifaces[bluezDevice]; ok {
 			devs[string(path)] = deviceFacts(p)
@@ -157,7 +157,7 @@ func btObjectSignal(t *btTracker, sig *dbus.Signal, unpaired func(dbus.ObjectPat
 			t.device(string(path), deviceFacts(p))
 		}
 		if l, ok := batteryLevel(ifaces[bluezLevel]); ok {
-			t.setLevels(string(path), l)
+			t.setLevel(string(path), l)
 		}
 	case "org.freedesktop.DBus.ObjectManager.InterfacesRemoved":
 		var path dbus.ObjectPath
@@ -170,7 +170,7 @@ func btObjectSignal(t *btTracker, sig *dbus.Signal, unpaired func(dbus.ObjectPat
 			case bluezDevice:
 				t.remove(string(path), t.remembers(string(path)) && unpaired(path))
 			case bluezLevel:
-				t.setLevels(string(path), btLevels{})
+				t.setLevel(string(path), btLevel{})
 			}
 		}
 	case "org.freedesktop.DBus.Properties.PropertiesChanged":
@@ -188,7 +188,7 @@ func btObjectSignal(t *btTracker, sig *dbus.Signal, unpaired func(dbus.ObjectPat
 			}
 		case bluezLevel:
 			if l, ok := batteryLevel(changed); ok {
-				t.setLevels(string(sig.Path), l)
+				t.setLevel(string(sig.Path), l)
 			}
 		}
 	}
@@ -213,10 +213,10 @@ func deviceFacts(p map[string]dbus.Variant) btFacts {
 	return f
 }
 
-func batteryLevel(p map[string]dbus.Variant) (btLevels, bool) {
+func batteryLevel(p map[string]dbus.Variant) (btLevel, bool) {
 	b, ok := p["Percentage"].Value().(byte)
 	if !ok {
-		return btLevels{}, false
+		return btLevel{}, false
 	}
-	return btLevels{Level: pct(int(b))}, true
+	return btLevel{Level: pct(int(b))}, true
 }

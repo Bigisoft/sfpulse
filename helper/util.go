@@ -64,6 +64,17 @@ func readJSONFile(path string, v interface{}) error {
 	return json.Unmarshal(b, v)
 }
 
+// hasUnknownFields tells whether a file holds more than v has fields for.
+func hasUnknownFields(path string, v interface{}) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	return d.Decode(v) != nil
+}
+
 // meminfo returns MemTotal and MemAvailable in kB.
 func meminfo() (total, avail int64) {
 	f, err := os.Open("/proc/meminfo")

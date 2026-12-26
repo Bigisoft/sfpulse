@@ -84,7 +84,7 @@ func newBtTest(t *testing.T) *btTest {
 }
 
 // restart is a new start of the service with the same file.
-func (b *btTest) restart(file string, devs map[string]btFacts, levels map[string]btLevels) {
+func (b *btTest) restart(file string, devs map[string]btFacts, levels map[string]btLevel) {
 	b.btTracker = newBtTracker(file)
 	b.btTracker.now = func() int64 { return b.clock }
 	b.u = &fakeUser{kept: map[uint32]string{}}
@@ -103,7 +103,7 @@ func (b *btTest) disconnect2(addr string) {
 	off := false
 	b.device(padPath, btFacts{addr: &addr, connected: &off})
 }
-func (b *btTest) level(v int) { b.setLevels(padPath, btLevels{Level: pct(v)}) }
+func (b *btTest) level(v int) { b.setLevel(padPath, btLevel{Level: pct(v)}) }
 
 func (b *btTest) want(what, shown, keeps string) {
 	b.Helper()
@@ -115,41 +115,19 @@ func (b *btTest) want(what, shown, keeps string) {
 	}
 }
 
-func TestBtLevelsText(t *testing.T) {
-	for want, l := range map[string]btLevels{
-		"":                              {},
-		"80%":                           {Level: pct(80)},
-		"0%":                            {Level: pct(0)},
-		"left 80%, right 75%, case 40%": {Left: pct(80), Right: pct(75), Case: pct(40)},
-		"left 90%, right 100%":          {Level: pct(100), Left: pct(90), Right: pct(100)},
-		"right 5%":                      {Right: pct(5)},
+func TestBtLevelText(t *testing.T) {
+	for want, l := range map[string]btLevel{
+		"":    {},
+		"80%": {Level: pct(80)},
+		"0%":  {Level: pct(0)},
 	} {
 		if got := l.text(); got != want {
 			t.Errorf("%q, want %q", got, want)
 		}
 	}
-	if got := (btLevels{Level: pct(255), Left: pct(-1)}).checked(); got != (btLevels{}) {
-		t.Errorf("values that are no percentage are kept: %+v", got)
-	}
-}
-
-func TestBtLowest(t *testing.T) {
-	for _, c := range []struct {
-		l     btLevels
-		level int
-		side  string
-		ok    bool
-	}{
-		{btLevels{}, 0, "", false},
-		{btLevels{Case: pct(3)}, 0, "", false}, // nothing for the case
-		{btLevels{Level: pct(40)}, 40, "", true},
-		{btLevels{Level: pct(100), Left: pct(20), Right: pct(90)}, 20, "left", true},
-		{btLevels{Left: pct(50), Right: pct(30), Case: pct(3)}, 30, "right", true},
-		{btLevels{Left: pct(30), Right: pct(30)}, 30, "", true},
-		{btLevels{Right: pct(30)}, 30, "right", true},
-	} {
-		if v, side, ok := c.l.lowest(); v != c.level || side != c.side || ok != c.ok {
-			t.Errorf("%s: %d %q %v", c.l.text(), v, side, ok)
+	for _, v := range []int{-1, 101, 255} {
+		if (btLevel{Level: pct(v)}).checked().known() {
+			t.Errorf("%d is no percentage", v)
 		}
 	}
 }
@@ -174,16 +152,11 @@ func TestBtConnectBanner(t *testing.T) {
 	b.level(60) // an old value after the disconnect
 	b.connect()
 	b.want("old value", "", "")
-
-	b.disconnect()
-	b.connect()
-	b.setLevels(padPath, btLevels{Left: pct(80), Right: pct(75), Case: pct(40)})
-	b.want("left and right", "banner Pad connected - left 80%, right 75%, case 40%", "")
 }
 
 func TestBtNoBannerForWhatWasConnectedBefore(t *testing.T) {
 	b := newBtTest(t)
-	b.restart(b.file, map[string]btFacts{padPath: facts(true)}, map[string]btLevels{padPath: {Level: pct(80)}})
+	b.restart(b.file, map[string]btFacts{padPath: facts(true)}, map[string]btLevel{padPath: {Level: pct(80)}})
 	b.level(70)
 	b.want("start of the service", "", "")
 }
@@ -242,21 +215,12 @@ func TestBtLowNoticeEndsWithTheConnection(t *testing.T) {
 	b.want("connected again", "banner Pad connected - 20%", "")
 	b.level(10)
 	b.want("lower", "popup Pad: 10% battery left. Charge it soon.", "Pad: 10% battery left. Charge it soon.")
-	b.setLevels(padPath, btLevels{})
+	b.setLevel(padPath, btLevel{})
 	b.want("level no longer known", "", "")
 	b.level(9)
 	b.want("known again", "", "")
 	b.remove(padPath, false)
 	b.want("removed", "", "")
-}
-
-func TestBtNamesTheLowerSide(t *testing.T) {
-	b := newBtTest(t)
-	b.connect()
-	b.setLevels(padPath, btLevels{Level: pct(100), Left: pct(80), Right: pct(75), Case: pct(5)})
-	b.want("case low", "banner Pad connected - left 80%, right 75%, case 5%", "")
-	b.setLevels(padPath, btLevels{Level: pct(100), Left: pct(80), Right: pct(20), Case: pct(5)})
-	b.want("right low", "popup Pad, right: 20% battery left", "Pad, right: 20% battery left")
 }
 
 func TestBtRestart(t *testing.T) {
@@ -268,7 +232,7 @@ func TestBtRestart(t *testing.T) {
 	b.stop()
 	b.want("stopped", "", "")
 	now := map[string]btFacts{padPath: facts(true)}
-	b.restart(b.file, now, map[string]btLevels{padPath: {Level: pct(18)}})
+	b.restart(b.file, now, map[string]btLevel{padPath: {Level: pct(18)}})
 	b.want("back without a banner", "quiet Pad: 18% battery left", "Pad: 18% battery left")
 
 	b.dismissed(b.devs[padPath].notice)
@@ -276,7 +240,7 @@ func TestBtRestart(t *testing.T) {
 	b.level(17)
 	b.want("dismissed", "", "")
 	b.stop()
-	b.restart(b.file, now, map[string]btLevels{padPath: {Level: pct(16)}})
+	b.restart(b.file, now, map[string]btLevel{padPath: {Level: pct(16)}})
 	b.want("dismissed stays dismissed", "", "")
 	b.level(10)
 	b.want("the next step still comes", "popup Pad: 10% battery left. Charge it soon.", "Pad: 10% battery left. Charge it soon.")
@@ -424,19 +388,19 @@ func TestBtList(t *testing.T) {
 	b.wantList("away: true until the disconnect", "Pad 80% 60 s ago")
 	b.connect()
 	b.wantList("back, the old level is not the present one", "")
-	b.setLevels(padPath, btLevels{Left: pct(70), Right: pct(60)})
-	b.wantList("left and right", "Pad left 70%, right 60%")
+	b.level(60)
+	b.wantList("a level again", "Pad 60%")
 	b.clock += 10
-	b.setLevels(padPath, btLevels{})
+	b.setLevel(padPath, btLevel{})
 	b.wantList("no level any more", "")
 	b.clock += 10
 	b.disconnect()
-	b.wantList("true until the level went", "Pad left 70%, right 60% 10 s ago")
+	b.wantList("true until the level went", "Pad 60% 10 s ago")
 	if raw := toJSON(b.reply()); strings.Contains(raw, padAddr) {
 		t.Errorf("the address leaves the service: %s", raw)
 	}
 	b.clock -= 500
-	b.wantList("clock set back", "Pad left 70%, right 60% 0 s ago")
+	b.wantList("clock set back", "Pad 60% 0 s ago")
 }
 
 func TestBtListAcrossRestarts(t *testing.T) {
@@ -501,7 +465,7 @@ func TestBtListLeavesOutUnpairedAndLimitsAway(t *testing.T) {
 		f.addr, f.name, f.paired = &addr, &name, &paired
 		path := fmt.Sprintf("/org/bluez/hci0/dev_%d", i)
 		b.device(path, f)
-		b.setLevels(path, btLevels{Level: pct(50 + i)})
+		b.setLevel(path, btLevel{Level: pct(50 + i)})
 		b.clock++
 		off := false
 		b.device(path, btFacts{connected: &off})
@@ -589,10 +553,56 @@ func TestOwnNotices(t *testing.T) {
 }
 
 func TestBtRowFigures(t *testing.T) {
-	if r := newBtRow("Box", btLevels{Level: pct(0)}); r.Low != 0 {
+	if r := newBtRow("Box", btLevel{Level: pct(0)}); r.Low != 0 {
 		t.Errorf("empty: %+v", r)
 	}
-	if r := newBtRow("Pad", btLevels{}); r.Low != -1 {
+	if r := newBtRow("Pad", btLevel{}); r.Low != -1 {
 		t.Errorf("not known: %+v", r)
+	}
+}
+
+// Fields of another version, and a level in a form this one does not know, are
+// gone after the start; the rest stays.
+func TestBtDropsWhatAnotherVersionKept(t *testing.T) {
+	b := newBtTest(t)
+	const other = "00:00:5E:00:53:02"
+	old := `{"noticesOff":true,"more":true,"task":{"x":1},"devices":{` +
+		`"` + padAddr + `":{"warned":20,"more":{"y":2},"levels":{"level":60},"seen":NOW},` +
+		`"` + other + `":{"levels":{"another":90},"seen":NOW}}}`
+	old = strings.Replace(old, "NOW", fmt.Sprint(time.Now().Unix()), -1)
+	file := filepath.Join(t.TempDir(), "b.json")
+	if err := os.WriteFile(file, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.restart(file, map[string]btFacts{padPath: facts(false)}, nil)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{"more", "task", "another", other} {
+		if strings.Contains(string(raw), gone) {
+			t.Errorf("%s is still there: %s", gone, raw)
+		}
+	}
+	if r := b.st.Devices[padAddr]; !b.st.NoticesOff || r == nil || r.Warned != 20 || r.Level == nil || *r.Level.Level != 60 {
+		t.Errorf("lost: %s", raw)
+	}
+	before := string(raw)
+	b.restart(file, map[string]btFacts{padPath: facts(false)}, nil)
+	if raw, _ := os.ReadFile(file); string(raw) != before {
+		t.Errorf("saved again: %s", raw)
+	}
+}
+
+// Also when nothing else has to be put right.
+func TestBtDropsOneUnknownField(t *testing.T) {
+	b := newBtTest(t)
+	file := filepath.Join(t.TempDir(), "b.json")
+	if err := os.WriteFile(file, []byte(`{"noticesOff":true,"more":true,"devices":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.restart(file, nil, nil)
+	if raw, _ := os.ReadFile(file); string(raw) == "" || strings.Contains(string(raw), "more") {
+		t.Errorf("%s", raw)
 	}
 }
