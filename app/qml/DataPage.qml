@@ -98,7 +98,7 @@ Page {
             font.pixelSize: Theme.fontSizeExtraSmall
             color: Theme.secondaryHighlightColor
             text: page.d && page.d.full ? qsTr("Some data is not counted at the moment.")
-                : page.leftOut >= 1e6 ? qsTr("Not included: %1 on a connection Pulse does not know, for example a VPN.").arg(app.dataText(page.leftOut)) : ""
+                : page.leftOut >= 1e6 ? qsTr("Not included: %1 on a connection Pulse cannot assign to an app.").arg(app.dataText(page.leftOut)) : ""
         }
 
         ViewPlaceholder {

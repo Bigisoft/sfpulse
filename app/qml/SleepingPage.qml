@@ -50,7 +50,6 @@ Page {
         delegate: ListItem {
             id: row
             contentHeight: Math.max(Theme.itemSizeMedium, col.height + 2 * Theme.paddingMedium)
-            readonly property bool mono: modelData.icon.length === 0 || modelData.icon.indexOf("icon-m-") === 0
             onClicked: app.openConsumer(modelData.id)
             menu: ContextMenu {
                 MenuItem {
@@ -60,18 +59,13 @@ Page {
                     onClicked: app.wakeApp(modelData.id, page.load)
                 }
             }
-            Image {
+            AppIcon {
                 id: icon
                 x: Theme.horizontalPageMargin
                 anchors.verticalCenter: parent.verticalCenter
-                width: Theme.iconSizeMedium; height: width
-                sourceSize { width: width; height: height }
-                source: row.mono ? "" : app.iconUrl(modelData.icon, "android")
-                asynchronous: true
-            }
-            HighlightImage {
-                anchors.centerIn: icon
-                source: row.mono ? app.iconUrl(modelData.icon, "android") : ""
+                width: Theme.iconSizeMedium
+                icon: modelData.icon
+                kind: "android"
                 highlighted: row.highlighted
             }
             Column {

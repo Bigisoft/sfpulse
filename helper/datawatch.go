@@ -122,6 +122,11 @@ func (h *helper) readData(off bool) {
 // stop books the last bytes. The kernel stops counting with the process.
 func (h *helper) stopData() {
 	h.readData(h.night.off)
+	if w := h.data; w != nil && w.counter != nil {
+		if counts, err := w.counter.read(); err == nil {
+			w.t.settle(counts, w.who.who, w.links.look())
+		}
+	}
 	if h.data != nil && h.data.t.dirty {
 		h.data.t.save()
 	}
@@ -186,6 +191,8 @@ func (l *linkTable) look() func(uint32) string {
 		switch {
 		case readTrim(filepath.Join(dir, "type")) == "772": // loopback
 			l.known[index] = linkSkip
+		case exists(filepath.Join(dir, "tun_flags")):
+			l.known[index] = linkSkip // counted on the way out, for the program behind it (VPN)
 		case exists(filepath.Join(dir, "phy80211")):
 			l.known[index] = linkWifi
 		case l.mobile[e.Name()]:
@@ -249,6 +256,10 @@ func (l *linkTable) ask(c *dbus.Conn, waiting int64) {
 	l.heard = waiting
 	for _, n := range names {
 		l.mobile[n] = true
+		// at once, as the interface may be gone at the next look
+		if v, ok := readInt64(filepath.Join(l.net, n, "ifindex")); ok && l.known[uint32(v)] == "" {
+			l.known[uint32(v)] = linkMobile
+		}
 	}
 }
 

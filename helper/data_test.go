@@ -241,3 +241,24 @@ func TestDataUnknownUserWaits(t *testing.T) {
 	d.book("2026-03-10", d.counts, func(uint32) string { return "a:org.chat" }, link, false)
 	d.want("a:org.chat", dataUse{100, 0, 0}, dataUse{100, 0, 0})
 }
+
+func TestDataTunnelOverMidnight(t *testing.T) {
+	d := newDataTest(t)
+	k := counterKey{510001, 9}
+	for i, day := range []string{"2026-03-08", "2026-03-09", "2026-03-10"} {
+		d.counts[k] = int64(i+1) * 100
+		d.read(day, false)
+		d.counts[k] += 50
+		d.read(day, false)
+	}
+	if day, month := d.left("2026-03-10"); day != 50 || month != 350 {
+		t.Fatalf("today %d, month %d", day, month)
+	}
+	// the end of the run
+	d.settle(d.counts, testWho, func(i uint32) string { return d.kinds[i] })
+	d.save()
+	d.dataTracker = newDataTracker(d.dir)
+	if day, month := d.left("2026-03-10"); day != 50 || month != 350 {
+		t.Fatalf("after a restart: today %d, month %d", day, month)
+	}
+}

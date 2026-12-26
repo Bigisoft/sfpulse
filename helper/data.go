@@ -142,6 +142,9 @@ func monthBefore(day string) string {
 // id and link the kind of an interface; off is whether the screen was off in
 // that time. It returns the bytes booked now by Android app.
 func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uint32) string, link func(uint32) string, off bool) map[string]int64 {
+	if t.today.Day != "" && t.today.Day != day {
+		t.settle(counts, who, link)
+	}
 	t.setDay(day)
 	booked := map[string]int64{}
 	t.waiting = 0
@@ -193,6 +196,19 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 type dataApp struct {
 	id           string
 	today, month dataUse
+}
+
+// settle ends the waiting: what nobody has explained by the end of a day or of
+// the run is left out of that day.
+func (t *dataTracker) settle(counts map[counterKey]int64, who func(uint32) string, link func(uint32) string) {
+	for k, n := range counts {
+		if d := n - t.last[k]; d > 0 && (link(k.ifindex) == "" || who(k.uid) == "" && link(k.ifindex) != linkSkip) {
+			t.last[k] = n
+			t.today.Out += d
+			t.dirty = true
+		}
+	}
+	t.waiting = 0
 }
 
 // apps lists the use of a day and its month, biggest first, the rest last.
