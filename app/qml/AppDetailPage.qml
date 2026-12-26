@@ -7,7 +7,7 @@ Page {
     property string appId
     property var d: null
     property bool bootOn: false
-    // asleep or awake again since the last look: Background use changed with it
+    // asleep or awake again since the last look: the battery setting changed with it
     readonly property bool asleep: !!d && d.asleep
     onAsleepChanged: backgroundUse.load()
     readonly property bool special: appId === "screen" || appId === "standby"

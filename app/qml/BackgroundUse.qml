@@ -2,7 +2,7 @@ import QtQuick 2.6
 import Sailfish.Silica 1.0
 import Nemo.DBus 2.0
 
-// "Background use" of one Android app: Android's own battery setting, shown
+// "Battery use in background" of one Android app: Android's own battery setting, shown
 // and changed through the Pulse helper (background.go). Used on Pulse's app
 // page and, through a Loader, on the system Settings page of the app, so it
 // must not need anything of Pulse's own window ("app").
@@ -40,6 +40,9 @@ Column {
             return loading ? "..." : qsTr("Unknown")
         return info.asleep ? qsTr("Asleep in Pulse") : stateName(info.state)
     }
+    // one short line: what the choice does, with its side effect. Android may
+    // still end any app when memory runs out, and Restricted limits an app
+    // without forbidding it to run, so nothing here is promised for certain.
     function describe() {
         if (problem !== "")
             return problem
@@ -47,19 +50,19 @@ Column {
             return ""
         if (info.asleep) {
             if (info.state === "unclear")
-                return qsTr("Does not run until you open it.")
-            return qsTr("Does not run until you open it, then it is: %1.").arg(stateName(info.state))
+                return qsTr("Pulse keeps it stopped until you open it.")
+            return qsTr("Pulse keeps it stopped until you open it. After that: %1.").arg(stateName(info.state))
         }
         if (info.fixed)
-            return qsTr("Android decides this for the app itself.")
+            return qsTr("Android decides this for the app itself. It cannot be changed here.")
         switch (info.state) {
-        case "unrestricted": return qsTr("Keeps running and stays connected when minimized. Uses more battery.")
-        case "optimized": return qsTr("Android may stop it or cut its internet in the background.")
-        case "restricted": return qsTr("Does not run in the background.")
+        case "unrestricted": return qsTr("No battery saving for this app. It can keep running and stay online in the background.")
+        case "optimized": return qsTr("Android's default. Saves battery: Android may pause the app and its internet in the background.")
+        case "restricted": return qsTr("Saves the most battery. The app hardly runs in the background, so notifications may be late or missing.")
         }
         return info.listed
-                ? qsTr("Android has it as unrestricted and as restricted at the same time. Choose one to clear this up.")
-                : qsTr("Android has no clear choice for it and holds it back in the background. Choose one to clear this up.")
+                ? qsTr("Android has two battery settings for this app that contradict each other. The normal choice is Optimized.")
+                : qsTr("Android has no valid battery setting for this app and limits it in the background. The normal choice is Optimized.")
     }
     function show(r) {
         info = r
@@ -157,12 +160,12 @@ Column {
         enabled: !!root.info && !root.info.fixed && !root.changing
         automaticSelection: false
         currentIndex: -1
-        label: qsTr("Background use")
+        label: qsTr("Battery use in background")
         value: root.valueText()
         description: root.describe()
         menu: ContextMenu {
             MenuItem { text: root.stateName("unrestricted"); onClicked: root.choose("unrestricted") }
-            MenuItem { text: root.stateName("optimized"); onClicked: root.choose("optimized") }
+            MenuItem { text: qsTr("%1 (default)").arg(root.stateName("optimized")); onClicked: root.choose("optimized") }
             MenuItem {
                 visible: !root.info || root.info.canRestrict
                 text: root.stateName("restricted")

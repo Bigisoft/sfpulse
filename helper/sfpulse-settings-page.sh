@@ -1,5 +1,5 @@
 #!/bin/sh
-# sfpulse-settings-page: shows "Background use" on the system Settings page of
+# sfpulse-settings-page: shows "Battery use in background" on the system Settings page of
 # an Android app (Settings > Apps > app), or takes it out again.
 #   apply    put our block into the page (safe to run again; the package runs
 #            it after its own install and after every package that brings files
@@ -21,6 +21,7 @@
 set -u
 PAGES=${SFPULSE_PAGES:-/usr/share/jolla-settings/pages}
 QML=/usr/share/sfpulse/qml/BackgroundUse.qml
+# do not change this text: installed pages are cleaned up by it
 BEGIN="// sfpulse begin: Background use (taken out when Pulse is removed)"
 END="// sfpulse end"
 W=
