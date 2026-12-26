@@ -51,8 +51,8 @@ Page {
                 property bool known: false
                 enabled: known && !busy
                 automaticCheck: false
-                text: qsTr("Left and right earbud separately")
-                description: qsTr("Pulse connects to your earbuds for a moment to read the battery of each side: once after they connect, then at most once an hour, and never during music, a call or a recording. So far this works with the Baseus Bowie E3. If it fails several times or the sound connection is lost, Pulse stops doing it for those earbuds until you turn this off and on again.")
+                text: qsTr("Left and right earbud")
+                description: qsTr("Connects to the earbuds briefly, only when nothing plays, to read each side.")
                 onClicked: {
                     busy = true
                     app.setLeftRight(!checked, page.showLeftRight)
