@@ -7,8 +7,10 @@ TextSwitch {
 
     property string name        // of the service's getter; the setter is "Set" + name
     property bool known: false
+    property bool stopped: false // the service has given up on it for now
 
-    function show(on) {
+    function show(on, reply) {
+        stopped = !!(reply && reply.stopped)
         known = on !== null
         busy = false
         if (on !== null)

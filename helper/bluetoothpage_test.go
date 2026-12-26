@@ -235,3 +235,20 @@ func TestBluetoothPageOneUnknownList(t *testing.T) {
 		t.Error("the known list has no block")
 	}
 }
+
+// Both run inside the system's pages, where nothing of Pulse's window exists,
+// and the label must not depend on the import that only the other one needs.
+func TestBluetoothPageLabelStandsAlone(t *testing.T) {
+	for _, name := range []string{"BluetoothLevel.qml", "BluetoothParts.qml"} {
+		b, err := os.ReadFile(filepath.Join("..", "app", "qml", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := regexp.MustCompile(`\bapp\.\w+|\bpageStack\b`).FindString(string(b)); m != "" {
+			t.Errorf("%s uses %q of Pulse's own window", name, m)
+		}
+		if name == "BluetoothLevel.qml" && strings.Contains(string(b), "Nemo.DBus") {
+			t.Errorf("%s: the D-Bus import belongs into BluetoothParts.qml", name)
+		}
+	}
+}

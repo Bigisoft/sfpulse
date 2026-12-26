@@ -463,12 +463,12 @@ ApplicationWindow {
     }
 
     // a switch the service keeps (ServiceSwitch.qml); done(on) gets the state
-    // now in effect, or null when the service did not answer
+    // now in effect, or null when the service did not answer, and the whole reply
     function serviceSwitch(name, done) {
-        call(name, [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+        call(name, [], function (r) { done(r.ok ? r.on : null, r) }, function () { done(null) })
     }
     function setServiceSwitch(name, on, done) {
-        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null, r) }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(null)
         })

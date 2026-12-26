@@ -19,6 +19,7 @@ Requires:   nemo-qml-plugin-configuration-qt5
 Requires:   python3-base
 Requires:   glib2
 Requires:   dconf
+Requires:   pulseaudio
 
 %description
 Pulse adds per-app battery use since the last charge, battery health, the
