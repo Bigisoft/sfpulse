@@ -202,6 +202,21 @@ TabItem {
                 }
             }
 
+            // connected Bluetooth devices, then the ones last seen
+            Column {
+                width: parent.width
+                visible: !root.prev && app.btDevices.length > 0
+                SectionHeader { text: qsTr("Bluetooth devices") }
+                Repeater {
+                    model: app.btDevices
+                    DetailItem {
+                        label: modelData.name
+                        value: modelData.connected ? modelData.text
+                                                   : qsTr("%1, %2").arg(modelData.text).arg(app.ago(modelData.ago))
+                    }
+                }
+            }
+
             SectionHeader {
                 text: root.prev ? qsTr("Use in that period (estimate)") : qsTr("Use since the last full charge (estimate)")
                 visible: list.count > 0

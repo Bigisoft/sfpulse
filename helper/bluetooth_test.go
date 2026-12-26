@@ -2,11 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -76,7 +78,7 @@ type btTest struct {
 }
 
 func newBtTest(t *testing.T) *btTest {
-	b := &btTest{T: t, clock: 1000}
+	b := &btTest{T: t, clock: time.Now().Unix()} // loading compares with the real clock
 	b.restart(filepath.Join(t.TempDir(), "bluetooth.json"), nil, nil)
 	return b
 }
@@ -97,6 +99,10 @@ func facts(connected bool) btFacts {
 
 func (b *btTest) connect()    { b.device(padPath, facts(true)) }
 func (b *btTest) disconnect() { b.device(padPath, facts(false)) }
+func (b *btTest) disconnect2(addr string) {
+	off := false
+	b.device(padPath, btFacts{addr: &addr, connected: &off})
+}
 func (b *btTest) level(v int) { b.setLevels(padPath, btLevels{Level: pct(v)}) }
 
 func (b *btTest) want(what, shown, keeps string) {
@@ -240,7 +246,7 @@ func TestBtLowNoticeEndsWithTheConnection(t *testing.T) {
 	b.want("level no longer known", "", "")
 	b.level(9)
 	b.want("known again", "", "")
-	b.remove(padPath)
+	b.remove(padPath, false)
 	b.want("removed", "", "")
 }
 
@@ -371,10 +377,6 @@ func TestBtFileHoldsNoNames(t *testing.T) {
 	if strings.Contains(string(raw), "Pad") {
 		t.Errorf("the name is kept: %s", raw)
 	}
-	b.level(50)
-	if raw, _ = os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
-		t.Errorf("nothing left to remember, but the address is still there: %s", raw)
-	}
 	for _, bad := range []string{"", "{", `{"devices":{"x":null}}`} {
 		if err := os.WriteFile(b.file, []byte(bad), 0600); err != nil {
 			t.Fatal(err)
@@ -386,6 +388,125 @@ func TestBtFileHoldsNoNames(t *testing.T) {
 			t.Errorf("damaged file %q stops the notices", bad)
 		}
 	}
+}
+
+func (b *btTest) list() string {
+	var out []string
+	for _, r := range b.reply().Devices {
+		s := r.Name + " " + r.Text
+		if !r.Connected {
+			s += fmt.Sprintf(" %d s ago", r.Ago)
+		}
+		out = append(out, s)
+	}
+	return strings.Join(out, " | ")
+}
+
+func (b *btTest) wantList(what, want string) {
+	b.Helper()
+	if got := b.list(); got != want {
+		b.Errorf("%s: list %q, want %q", what, got, want)
+	}
+}
+
+func TestBtList(t *testing.T) {
+	b := newBtTest(t)
+	if raw := toJSON(b.reply()); raw != `{"ok":true,"devices":[]}` {
+		t.Errorf("empty: %s", raw)
+	}
+	b.connect()
+	b.wantList("no level yet", "")
+	b.level(80)
+	b.wantList("connected", "Pad 80%")
+	b.clock += 3600 // the same level for an hour
+	b.disconnect()
+	b.clock += 60
+	b.wantList("away: true until the disconnect", "Pad 80% 60 s ago")
+	b.connect()
+	b.wantList("back, the old level is not the present one", "")
+	b.setLevels(padPath, btLevels{Left: pct(70), Right: pct(60)})
+	b.wantList("left and right", "Pad left 70%, right 60%")
+	b.clock += 10
+	b.setLevels(padPath, btLevels{})
+	b.wantList("no level any more", "")
+	b.clock += 10
+	b.disconnect()
+	b.wantList("true until the level went", "Pad left 70%, right 60% 10 s ago")
+	if raw := toJSON(b.reply()); strings.Contains(raw, padAddr) {
+		t.Errorf("the address leaves the service: %s", raw)
+	}
+	b.clock -= 500
+	b.wantList("clock set back", "Pad left 70%, right 60% 0 s ago")
+}
+
+func TestBtListAcrossRestarts(t *testing.T) {
+	b := newBtTest(t)
+	b.connect()
+	b.level(60)
+	b.clock += 100
+	b.stop()
+	b.clock += 7200
+	gone := map[string]btFacts{padPath: facts(false)}
+	b.restart(b.file, gone, nil)
+	b.wantList("after a restart", "Pad 60% 7200 s ago")
+	b.restart(b.file, nil, nil)
+	b.wantList("BlueZ does not run", "")
+	b.restart(b.file, gone, nil)
+	b.remove(padPath, false)
+	b.device(padPath, facts(false))
+	b.wantList("BlueZ was restarted", "Pad 60% 7200 s ago")
+	b.remove(padPath, true)
+	if raw, _ := os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
+		t.Errorf("unpaired, but still in the file: %s", raw)
+	}
+}
+
+func TestBtForgetsAfterALongTime(t *testing.T) {
+	b := newBtTest(t)
+	b.connect()
+	b.level(60)
+	b.clock += btKeep + 1
+	b.setCall(false) // anything that happens
+	b.wantList("connected all the time", "Pad 60%")
+	b.disconnect()
+	b.wantList("just away", "Pad 60% 0 s ago")
+	b.clock += btKeep + 1
+	b.wantList("away too long", "")
+	b.setCall(false)
+	if raw, _ := os.ReadFile(b.file); strings.Contains(string(raw), padAddr) {
+		t.Errorf("still in the file: %s", raw)
+	}
+}
+
+// A low energy device can pair with a passing address and tell its real one after.
+func TestBtAddressChanges(t *testing.T) {
+	b := newBtTest(t)
+	b.connect()
+	b.level(20)
+	b.u.shown()
+	real := "00:00:5E:00:53:99"
+	b.device(padPath, btFacts{addr: &real})
+	b.disconnect2(real)
+	b.wantList("under the new address", "Pad 20% 0 s ago")
+	if len(b.st.Devices) != 1 || b.st.Devices[real] == nil || b.st.Devices[real].Warned != 20 {
+		t.Errorf("%v", b.st.Devices)
+	}
+}
+
+func TestBtListLeavesOutUnpairedAndLimitsAway(t *testing.T) {
+	b := newBtTest(t)
+	for i := 0; i < 5; i++ {
+		f := facts(true)
+		addr, name, paired := fmt.Sprintf("00:00:5E:00:53:1%d", i), fmt.Sprintf("Pad %d", i), i != 4
+		f.addr, f.name, f.paired = &addr, &name, &paired
+		path := fmt.Sprintf("/org/bluez/hci0/dev_%d", i)
+		b.device(path, f)
+		b.setLevels(path, btLevels{Level: pct(50 + i)})
+		b.clock++
+		off := false
+		b.device(path, btFacts{connected: &off})
+	}
+	b.wantList("the latest three", "Pad 3 53% 1 s ago | Pad 2 52% 2 s ago | Pad 1 51% 3 s ago")
 }
 
 func TestCleanName(t *testing.T) {
@@ -412,15 +533,15 @@ func TestBtSignals(t *testing.T) {
 	objects := "org.freedesktop.DBus.ObjectManager."
 	changed := func(iface string, p map[string]dbus.Variant) {
 		btObjectSignal(b.btTracker, &dbus.Signal{Path: padPath, Name: "org.freedesktop.DBus.Properties.PropertiesChanged",
-			Body: []interface{}{iface, p, []string{}}})
+			Body: []interface{}{iface, p, []string{}}}, nil)
 	}
 	added := func(ifaces map[string]map[string]dbus.Variant) {
 		btObjectSignal(b.btTracker, &dbus.Signal{Path: "/", Name: objects + "InterfacesAdded",
-			Body: []interface{}{dbus.ObjectPath(padPath), ifaces}})
+			Body: []interface{}{dbus.ObjectPath(padPath), ifaces}}, nil)
 	}
 	removed := func(iface string) {
 		btObjectSignal(b.btTracker, &dbus.Signal{Path: "/", Name: objects + "InterfacesRemoved",
-			Body: []interface{}{dbus.ObjectPath(padPath), []string{iface}}})
+			Body: []interface{}{dbus.ObjectPath(padPath), []string{iface}}}, func(dbus.ObjectPath) bool { return true })
 	}
 	changed(bluezDevice, map[string]dbus.Variant{"Connected": v(true)}) // of a device never announced
 	added(map[string]map[string]dbus.Variant{bluezDevice: {"Address": v(padAddr), "Alias": v("Pad"), "Paired": v(true), "Connected": v(false)}})
@@ -439,7 +560,10 @@ func TestBtSignals(t *testing.T) {
 	if len(b.devs) != 0 {
 		t.Error("the device is still there")
 	}
-	btObjectSignal(b.btTracker, &dbus.Signal{Name: objects + "InterfacesAdded", Body: []interface{}{1}}) // malformed
+	if len(b.st.Devices) != 0 {
+		t.Error("an unpaired device is still remembered")
+	}
+	btObjectSignal(b.btTracker, &dbus.Signal{Name: objects + "InterfacesAdded", Body: []interface{}{1}}, nil) // malformed
 }
 
 func TestOwnNotices(t *testing.T) {
