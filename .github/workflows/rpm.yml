@@ -38,6 +38,8 @@ jobs:
           # the phone's shell tools are BusyBox: the scripts once more with those
           mkdir "$RUNNER_TEMP/busybox" && busybox --install -s "$RUNNER_TEMP/busybox"
           PATH="$RUNNER_TEMP/busybox:$PATH" "$(command -v go)" test -count=1 -v -run 'SettingsPage|BluetoothPage|Background|Asleep|Sleep|Wake|Removal' . | grep -E '^(---|ok|FAIL|PASS)'
+      - name: Test the update check
+        run: python3 update/test_sfupdate_check.py
       - name: Build the helper
         run: |
           mkdir -p src/qml
