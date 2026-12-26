@@ -2,5 +2,7 @@
 helper/sfpulse-boot-guard.sh text eol=lf
 # run by /bin/sh on the phone and by the tests: always LF
 helper/sfpulse-settings-page.sh text eol=lf
+helper/sfpulse-bluetooth-page.sh text eol=lf
+helper/sfpulse-page-block.sh text eol=lf
 helper/testdata/* text eol=lf
 rpm/test-package.sh text eol=lf

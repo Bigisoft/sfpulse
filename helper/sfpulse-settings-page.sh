@@ -24,30 +24,7 @@ QML=/usr/share/sfpulse/qml/BackgroundUse.qml
 # do not change this text: installed pages are cleaned up by it
 BEGIN="// sfpulse begin: Background use (taken out when Pulse is removed)"
 END="// sfpulse end"
-W=
-trap '[ -z "$W" ] || rm -rf "$W"' EXIT
-
-# regular files only, never through a link
-plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
-
-# prints "<first line> <last line>" of our block; fails unless there is exactly
-# one begin line with one end line after it
-block_lines() {
-  awk -v b="$BEGIN" -v e="$END" '
-    { l = $0; sub(/^ +/, "", l) }
-    l == b { nb++; first = NR }
-    l == e { ne++; last = NR }
-    END { if (nb == 1 && ne == 1 && first < last) print first, last; else exit 1 }' "$1"
-}
-
-has_block() { grep -qF -e "$BEGIN" "$1" 2>/dev/null; }
-
-# copies page $1 to $2 without our block
-strip() {
-  if ! has_block "$1"; then cat "$1" > "$2"; return; fi
-  at=$(block_lines "$1") || return 1
-  { head -n $((${at% *} - 1)) "$1" && tail -n +$((${at#* } + 1)) "$1"; } > "$2"
-}
+. "$(dirname "$0")/sfpulse-page-block.sh" || exit 1
 
 # prints "<line the block goes after> <its indentation> <id of the page>";
 # fails when the page is not laid out as described above
@@ -88,28 +65,7 @@ $p$END
 EOF
 }
 
-# puts file $1 in the place of page $2 in one step: a copy beside it keeps the
-# owner, mode and time, then a rename
-put() {
-  cp -p "$2" "$2.sfpulse-new" && cat "$1" > "$2.sfpulse-new" && cmp -s "$1" "$2.sfpulse-new" &&
-    touch -r "$2" "$2.sfpulse-new" && mv -f "$2.sfpulse-new" "$2" || { rm -f "$2.sfpulse-new"; return 1; }
-  restorecon "$2" 2>/dev/null
-  return 0
-}
-
 pages() { for f in "$PAGES"/*.qml "$PAGES"/*/*.qml; do plain "$f" && printf '%s\n' "$f"; done; }
-
-restore() {
-  pages | {
-    rc=0
-    while IFS= read -r f; do
-      has_block "$f" || continue
-      if strip "$f" "$W/orig" && put "$W/orig" "$f"; then echo "background use taken out of the Settings page"
-      else echo "$f: could not take the block out"; rc=1; fi
-    done
-    exit $rc
-  }
-}
 
 apply() {
   found=
@@ -122,18 +78,13 @@ apply() {
   strip "$found" "$W/orig" || { echo "the Settings page has a damaged block: left alone"; return 1; }
   place=$(find_place "$W/orig") || { echo "this version of the Settings page is not known: left alone"; return 1; }
   set -- $place
-  { head -n "$1" "$W/orig" && block "$2" "$3" && tail -n +$(($1 + 1)) "$W/orig"; } > "$W/new" || return 1
-  cmp -s "$W/new" "$found" && return 0
-  # only a page that can be put back exactly is changed
-  if ! strip "$W/new" "$W/back" || ! cmp -s "$W/back" "$W/orig"; then
-    echo "the block could not be taken out again: page left alone"; return 1
-  fi
-  put "$W/new" "$found" || { echo "could not write the Settings page"; return 1; }
-  echo "background use added to the Settings page"
+  block "$2" "$3" > "$W/block"
+  insert "$W/orig" "$1" "$W/block" "$found"
 }
 
 case "${1:-}" in
-apply|restore) W=$(mktemp -d) && "$1" ;;
-check) pages | { while IFS= read -r f; do has_block "$f" && block_lines "$f" >/dev/null && exit 0; done; exit 1; } ;;
+apply) W=$(mktemp -d) && apply ;;
+restore) W=$(mktemp -d) && pages | restore_all ;;
+check) pages | any_block ;;
 *) echo "usage: $0 apply|restore|check" >&2; exit 2 ;;
 esac
