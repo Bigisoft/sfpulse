@@ -281,8 +281,8 @@ func (t *btTracker) expireParts() {
 	})
 }
 
-// dueVisit picks a device whose visit is due.
-func (t *btTracker) dueVisit() (g partsTarget, ok bool) {
+// dueVisits are the devices whose visit is due, always in the same order.
+func (t *btTracker) dueVisits() (due []partsTarget) {
 	t.do(func() {
 		var paths []string
 		for p := range t.devs {
@@ -291,12 +291,11 @@ func (t *btTracker) dueVisit() (g partsTarget, ok bool) {
 		sort.Strings(paths)
 		for _, p := range paths {
 			if d := t.devs[p]; t.st.LeftRight && t.visitDue(d) {
-				g, ok = partsTarget{path: p, addr: d.addr, turn: d.turn, single: d.single.Level, long: t.now()-d.since >= partsLong}, true
-				return
+				due = append(due, partsTarget{path: p, addr: d.addr, turn: d.turn, single: d.single.Level, long: t.now()-d.since >= partsLong})
 			}
 		}
 	})
-	return g, ok
+	return due
 }
 
 func (t *btTracker) visitDue(d *btDevice) bool {
@@ -511,7 +510,7 @@ type partsReader struct {
 
 	quiet  int    // looks in a row without sound
 	seen   int    // the connection (turn) they were at
-	unsure int    // the connection of which the log says that it does not stand
+	unsure int    // the last connection of which the log says that it does not stand
 	next   int64  // no look before
 	tidyAt int64  // no try before to end a link that is left
 	mute   bool   // that the sound state cannot be read has been logged
@@ -580,8 +579,8 @@ func (r *partsReader) step() {
 		}
 	}
 	r.t.expireParts()
-	g, ok := r.t.dueVisit()
-	if !ok {
+	due := r.t.dueVisits()
+	if len(due) == 0 {
 		r.quiet = 0
 		return
 	}
@@ -602,7 +601,8 @@ func (r *partsReader) step() {
 		r.quiet, r.next = 0, now+partsBusy
 		return
 	}
-	if !r.settled(g) {
+	g, ok := r.settled(due)
+	if !ok {
 		r.quiet, r.next = 0, now+partsBusy
 		return
 	}
@@ -616,26 +616,32 @@ func (r *partsReader) step() {
 	r.visit(g)
 }
 
-// settled tells whether the sound connection stands and nobody searches. A
-// visit must not get into the way while it is still being set up.
-func (r *partsReader) settled(g partsTarget) bool {
+// settled picks the first of the devices whose sound connection stands, when
+// nobody searches. A visit must not get into the way while a connection is
+// still being set up, and a device that never has all of it, such as a car
+// connected for calls only, must not keep the others waiting.
+func (r *partsReader) settled(due []partsTarget) (partsTarget, bool) {
 	l, err := r.open()
 	if err != nil {
-		return false
+		return partsTarget{}, false
 	}
 	defer l.close()
 	objs, err := l.objects(r.ctx)
 	if err != nil {
-		return false
+		return partsTarget{}, false
 	}
-	if stands(objs, g) {
-		return radioFree(objs, g.path)
+	newest := r.unsure
+	for _, g := range due {
+		if stands(objs, g) {
+			return g, radioFree(objs, g.path)
+		}
+		newest = max(newest, g.turn)
 	}
-	if r.unsure != g.turn {
-		r.unsure = g.turn
+	if newest > r.unsure {
+		r.unsure = newest
 		log.Printf("bluetooth: left and right: waiting, the sound connection does not stand yet")
 	}
-	return false
+	return partsTarget{}, false
 }
 
 func radioFree(objs btObjects, dev string) bool {
