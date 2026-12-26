@@ -32,10 +32,7 @@ TabItem {
         model: app.consumersModel
 
         PullDownMenu {
-            MenuItem {
-                text: updateChecks.value !== false ? qsTr("Turn update checks off") : qsTr("Turn update checks on")
-                onClicked: updateChecks.value = !(updateChecks.value !== false)
-            }
+            MenuItem { text: qsTr("Settings"); onClicked: app.openSettings() }
             MenuItem { text: qsTr("About the estimate"); onClicked: app.showEstimateInfo() }
             MenuItem { text: qsTr("History"); onClicked: app.openHistory() }
             MenuItem { text: qsTr("Sleeping apps"); onClicked: app.openSleeping() }

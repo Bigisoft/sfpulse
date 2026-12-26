@@ -1,0 +1,454 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+)
+
+// Battery levels of Bluetooth devices: what is known about each device and
+// when the user gets a notice. The values come from btwatch.go (BlueZ), the
+// notices go out through btnotify.go; nothing here talks to a bus.
+//
+//   - A device that connects gets a passing banner with its level, if a level
+//     comes within btWait. A device that was connected before the service
+//     started gets none.
+//   - A low level gets one kept notice at 20% and one at 10%, each once until
+//     the level was above 30% again; that is remembered in btFile, so neither
+//     a reconnect nor a restart repeats it. While it is there the notice
+//     always shows the present level, and it goes away when the level is no
+//     longer low or no longer known.
+//   - During a call nothing is shown: a banner is dropped, a low notice waits
+//     for the end of the call.
+//
+// A level only counts while the device is connected and is forgotten when it
+// disconnects, so an old value is never taken for the present one.
+
+const (
+	btFile   = stateDir + "/bluetooth.json"
+	btWait   = 10 // seconds after connecting in which a level still gets a banner
+	btLow    = 20
+	btEmpty  = 10
+	btRearm  = 30
+	btMaxLen = 60 // of a device name, in characters
+)
+
+// btLevels holds one value for the whole device, or one each for left, right
+// and case. nil is "not known".
+type btLevels struct {
+	Level *int `json:"level,omitempty"`
+	Left  *int `json:"left,omitempty"`
+	Right *int `json:"right,omitempty"`
+	Case  *int `json:"case,omitempty"`
+}
+
+func pct(v int) *int { return &v }
+
+// checked drops values that are no percentage.
+func (l btLevels) checked() btLevels {
+	for _, p := range []**int{&l.Level, &l.Left, &l.Right, &l.Case} {
+		if *p != nil && (**p < 0 || **p > 100) {
+			*p = nil
+		}
+	}
+	return l
+}
+
+func (l btLevels) split() bool { return l.Left != nil || l.Right != nil || l.Case != nil }
+
+// text is "80%" or "left 80%, right 75%, case 40%", "" when nothing is known.
+// The parts say more than the one value, so they come first.
+func (l btLevels) text() string {
+	if !l.split() {
+		if l.Level == nil {
+			return ""
+		}
+		return fmt.Sprintf("%d%%", *l.Level)
+	}
+	var out []string
+	add := func(name string, v *int) {
+		if v != nil {
+			out = append(out, fmt.Sprintf("%s %d%%", name, *v))
+		}
+	}
+	add("left", l.Left)
+	add("right", l.Right)
+	add("case", l.Case)
+	return strings.Join(out, ", ")
+}
+
+// lowest is the level that counts for the notices and, when one side is
+// lower, its name. The case never counts.
+func (l btLevels) lowest() (level int, side string, ok bool) {
+	switch {
+	case l.Left != nil && l.Right != nil:
+		if *l.Left < *l.Right {
+			return *l.Left, "left", true
+		}
+		if *l.Right < *l.Left {
+			return *l.Right, "right", true
+		}
+		return *l.Left, "", true
+	case l.Left != nil:
+		return *l.Left, "left", true
+	case l.Right != nil:
+		return *l.Right, "right", true
+	case l.Level != nil:
+		return *l.Level, "", true
+	}
+	return 0, "", false
+}
+
+// btNotifier shows the notices in the user's session. Both calls fail while
+// there is no session.
+type btNotifier interface {
+	// banner shows a passing banner that leaves nothing behind.
+	banner(text string) error
+	// notice shows or, with an id, changes a kept notice; popup also shows it
+	// as a banner.
+	notice(id uint32, summary, body string, popup bool) (uint32, error)
+	closeNotice(id uint32)
+}
+
+// btRecord is what is kept of a device across disconnects and restarts.
+type btRecord struct {
+	Warned int  `json:"warned,omitempty"` // last notice since the level was above 30%: 20 or 10
+	Open   bool `json:"open,omitempty"`   // the user has not dismissed it
+}
+
+type btState struct {
+	NoticesOff bool                 `json:"noticesOff"`
+	Devices    map[string]*btRecord `json:"devices"` // by address
+}
+
+type btDevice struct {
+	addr, name string
+	paired     bool
+	connected  bool
+	since      int64 // when it connected
+	waiting    bool  // its connect banner is still due
+	levels     btLevels
+	notice     uint32 // the kept notice now shown
+	shown      string // and its text
+}
+
+type btTracker struct {
+	mu     sync.Mutex
+	file   string
+	now    func() int64
+	out    btNotifier // nil while there is no session
+	inCall bool
+	st     btState
+	dirty  bool
+	devs   map[string]*btDevice // by object path
+}
+
+func newBtTracker(file string) *btTracker {
+	t := &btTracker{file: file, now: func() int64 { return time.Now().Unix() }, devs: map[string]*btDevice{}}
+	if err := readJSONFile(file, &t.st); err != nil {
+		t.st = btState{}
+	}
+	if t.st.Devices == nil {
+		t.st.Devices = map[string]*btRecord{}
+	}
+	for a, r := range t.st.Devices {
+		if r == nil {
+			delete(t.st.Devices, a)
+		}
+	}
+	return t
+}
+
+// cleanName makes a device's own name safe to show: one line, not endless,
+// and without "<" it cannot become rich text.
+func cleanName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '<' {
+			return '\u2039'
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > btMaxLen {
+		r = append(r[:btMaxLen-1], '\u2026')
+	}
+	if len(r) == 0 {
+		return "Bluetooth device"
+	}
+	return string(r)
+}
+
+// do runs one change under the lock and saves when something kept changed.
+func (t *btTracker) do(f func()) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	f()
+	t.save()
+}
+
+func (t *btTracker) save() {
+	if !t.dirty {
+		return
+	}
+	for a, r := range t.st.Devices {
+		if *r == (btRecord{}) {
+			delete(t.st.Devices, a)
+		}
+	}
+	if err := writeJSONAtomic(t.file, t.st); err != nil {
+		log.Printf("bluetooth: saving: %v", err)
+		return
+	}
+	t.dirty = false
+}
+
+func (t *btTracker) record(d *btDevice) *btRecord {
+	r := t.st.Devices[d.addr]
+	if r == nil {
+		r = &btRecord{}
+		t.st.Devices[d.addr] = r
+	}
+	return r
+}
+
+func (t *btTracker) setRecord(d *btDevice, warned int, open bool) {
+	r := t.record(d)
+	if r.Warned != warned || r.Open != open {
+		r.Warned, r.Open = warned, open
+		t.dirty = true
+	}
+}
+
+// btFacts is what BlueZ said about a device; nil is "not mentioned".
+type btFacts struct {
+	addr, name        *string
+	paired, connected *bool
+}
+
+// snapshot replaces everything by what BlueZ knows now. Connected devices in
+// it were connected before we looked: no banner for them.
+func (t *btTracker) snapshot(devs map[string]btFacts, levels map[string]btLevels) {
+	t.do(func() {
+		for path := range t.devs {
+			if _, ok := devs[path]; !ok {
+				t.drop(path)
+			}
+		}
+		for path, f := range devs {
+			t.apply(path, f, false)
+			if d := t.devs[path]; d != nil && d.connected {
+				d.levels = levels[path].checked()
+				t.check(d)
+			}
+		}
+	})
+}
+
+// device takes in what BlueZ says about a device.
+func (t *btTracker) device(path string, f btFacts) {
+	t.do(func() { t.apply(path, f, true) })
+}
+
+func (t *btTracker) apply(path string, f btFacts, live bool) {
+	d := t.devs[path]
+	if d == nil {
+		if f.addr == nil { // a change of something never announced
+			return
+		}
+		d = &btDevice{addr: *f.addr}
+		t.devs[path] = d
+	}
+	if f.name != nil {
+		d.name = cleanName(*f.name)
+	}
+	if f.paired != nil {
+		d.paired = *f.paired
+	}
+	if f.connected != nil && *f.connected != d.connected {
+		d.connected = *f.connected
+		d.levels = btLevels{}
+		d.waiting = d.connected && live
+		d.since = t.now()
+		if live || !d.connected {
+			t.withdraw(d) // a notice of the time before is over
+		}
+	}
+	t.check(d)
+}
+
+// setLevels takes in the present level or levels of a device. Values for a
+// device that is not connected are old ones.
+func (t *btTracker) setLevels(path string, l btLevels) {
+	t.do(func() {
+		if d := t.devs[path]; d != nil && d.connected {
+			d.levels = l.checked()
+			t.check(d)
+		}
+	})
+}
+
+// remove forgets a device BlueZ no longer has.
+func (t *btTracker) remove(path string) { t.do(func() { t.drop(path) }) }
+
+func (t *btTracker) drop(path string) {
+	if d := t.devs[path]; d != nil {
+		t.withdraw(d)
+		delete(t.devs, path)
+	}
+}
+
+func (t *btTracker) setCall(on bool) {
+	t.do(func() {
+		t.inCall = on
+		t.checkAll()
+	})
+}
+
+// setNotifier is called when the user's session comes (n) and goes (nil).
+// The session side has cleared the notices of an earlier run by then.
+func (t *btTracker) setNotifier(n btNotifier) {
+	t.do(func() {
+		t.out = n
+		for _, d := range t.devs {
+			d.notice, d.shown = 0, ""
+		}
+		t.checkAll()
+	})
+}
+
+// dismissed is told of every notice that was closed by the user.
+func (t *btTracker) dismissed(id uint32) {
+	t.do(func() {
+		for _, d := range t.devs {
+			if id != 0 && d.notice == id {
+				d.notice, d.shown = 0, ""
+				t.setRecord(d, t.record(d).Warned, false)
+			}
+		}
+	})
+}
+
+// stop takes the notices away, as nobody keeps them right any more. They come
+// back, without a banner, if the service starts again.
+func (t *btTracker) stop() {
+	t.do(func() {
+		for _, d := range t.devs {
+			if d.notice != 0 && t.out != nil {
+				t.out.closeNotice(d.notice)
+			}
+			d.notice, d.shown = 0, ""
+		}
+		t.out = nil
+	})
+}
+
+func (t *btTracker) noticesOn() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return !t.st.NoticesOff
+}
+
+func (t *btTracker) setNotices(on bool) bool {
+	t.do(func() {
+		if t.st.NoticesOff == on {
+			t.st.NoticesOff = !on
+			t.dirty = true
+		}
+		if !on {
+			for _, d := range t.devs {
+				t.withdraw(d)
+				d.waiting = false
+			}
+		}
+		t.checkAll()
+	})
+	return t.noticesOn()
+}
+
+func (t *btTracker) withdraw(d *btDevice) {
+	if d.notice != 0 && t.out != nil {
+		t.out.closeNotice(d.notice)
+	}
+	d.notice, d.shown = 0, ""
+	if r := t.st.Devices[d.addr]; r != nil {
+		t.setRecord(d, r.Warned, false)
+	}
+}
+
+func (t *btTracker) checkAll() {
+	for _, d := range t.devs {
+		t.check(d)
+	}
+}
+
+// check brings the notices of one device in line with what is known now.
+func (t *btTracker) check(d *btDevice) {
+	low, side, known := d.levels.lowest()
+	if !d.connected || !known {
+		// not withdrawn for a device the snapshot has not given a level yet:
+		// its record says whether the notice is to come back
+		if d.notice != 0 {
+			t.withdraw(d)
+		}
+		return
+	}
+	if low > btRearm {
+		t.setRecord(d, 0, false)
+	}
+	if !d.paired {
+		return
+	}
+	bannered := false
+	if d.waiting {
+		d.waiting = false
+		waited := t.now() - d.since
+		if waited >= 0 && waited <= btWait && t.out != nil && !t.inCall && !t.st.NoticesOff {
+			if err := t.out.banner(d.name + " connected - " + d.levels.text()); err != nil {
+				log.Printf("bluetooth: banner: %v", err)
+			} else {
+				bannered = true
+			}
+		}
+	}
+	if low > btLow {
+		t.withdraw(d)
+		return
+	}
+	if t.out == nil || t.st.NoticesOff {
+		return
+	}
+	step, body := btLow, ""
+	if low <= btEmpty {
+		step, body = btEmpty, "Charge it soon."
+	}
+	name := d.name
+	if side != "" {
+		name += ", " + side
+	}
+	summary := fmt.Sprintf("%s: %d%% battery left", name, low)
+	r := t.record(d)
+	due := r.Warned == 0 || step < r.Warned
+	switch {
+	case due && !t.inCall:
+		// the connect banner has just said the level: then without a second one
+		t.show(d, summary, body, !bannered, step)
+	case d.notice != 0 && d.shown != summary+body, d.notice == 0 && r.Open && !due:
+		t.show(d, summary, body, false, r.Warned)
+	}
+}
+
+func (t *btTracker) show(d *btDevice, summary, body string, popup bool, warned int) {
+	id, err := t.out.notice(d.notice, summary, body, popup)
+	if err != nil {
+		log.Printf("bluetooth: notice: %v", err)
+		return
+	}
+	d.notice, d.shown = id, summary+body
+	t.setRecord(d, warned, true)
+}
