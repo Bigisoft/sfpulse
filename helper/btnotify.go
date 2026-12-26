@@ -20,34 +20,58 @@ const (
 	btIcon      = "icon-m-bluetooth"
 )
 
-type sessionNotices struct{ c *dbus.Conn }
+const (
+	bannerLife  = 15 * time.Second // longer than a banner is on the screen
+	noticeRetry = 10 * time.Second // first wait after a failed call, doubled each time
+	noticeRest  = 10 * time.Minute // and the longest
+)
 
-func (s sessionNotices) call(method string, args ...interface{}) *dbus.Call {
+type sessionNotices struct {
+	c      *dbus.Conn
+	failed chan struct{} // tells serveNotices that a notice did not get through
+}
+
+func newSessionNotices(c *dbus.Conn) *sessionNotices {
+	return &sessionNotices{c: c, failed: make(chan struct{}, 1)}
+}
+
+func (s *sessionNotices) call(method string, args ...interface{}) *dbus.Call {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return s.c.Object(notifyName, notifyPath).CallWithContext(ctx, notifyName+"."+method, 0, args...)
 }
 
-func (s sessionNotices) notify(id uint32, summary, body string, hints map[string]dbus.Variant) (uint32, error) {
+func (s *sessionNotices) notify(id uint32, summary, body string, hints map[string]dbus.Variant) (uint32, error) {
 	hints["x-nemo-owner"] = dbus.MakeVariant(notifyOwner)
 	hints["urgency"] = dbus.MakeVariant(byte(1))
 	var got uint32
 	err := s.call("Notify", "Pulse", id, btIcon, summary, body, []string{}, hints, int32(-1)).Store(&got)
+	if err != nil {
+		select {
+		case s.failed <- struct{}{}:
+		default:
+		}
+	}
 	return got, err
 }
 
 // banner has no summary and body of its own, only a preview, and is
-// transient: the events view never lists it.
-func (s sessionNotices) banner(text string) error {
-	_, err := s.notify(0, "", "", map[string]dbus.Variant{
+// transient: the events view never lists it. The home screen only forgets a
+// banner that was on the screen, so one that came while the phone was locked
+// is closed here.
+func (s *sessionNotices) banner(text string) error {
+	id, err := s.notify(0, "", "", map[string]dbus.Variant{
 		"transient":              dbus.MakeVariant(true),
 		"x-nemo-preview-summary": dbus.MakeVariant(text),
 		"x-nemo-preview-body":    dbus.MakeVariant(""),
 	})
+	if err == nil {
+		time.AfterFunc(bannerLife, func() { _ = s.call("CloseNotification", id).Err })
+	}
 	return err
 }
 
-func (s sessionNotices) notice(id uint32, summary, body string, popup bool) (uint32, error) {
+func (s *sessionNotices) notice(id uint32, summary, body string, popup bool) (uint32, error) {
 	hints := map[string]dbus.Variant{}
 	if !popup { // empty previews: only the entry in the events view changes
 		hints["x-nemo-preview-summary"] = dbus.MakeVariant("")
@@ -56,7 +80,7 @@ func (s sessionNotices) notice(id uint32, summary, body string, popup bool) (uin
 	return s.notify(id, summary, body, hints)
 }
 
-func (s sessionNotices) closeNotice(id uint32) {
+func (s *sessionNotices) closeNotice(id uint32) {
 	if err := s.call("CloseNotification", id).Err; err != nil {
 		log.Printf("bluetooth: closing a notice: %v", err)
 	}
@@ -75,7 +99,7 @@ type listedNotice struct {
 }
 
 // clear takes away what an earlier run left behind, after a crash for example.
-func (s sessionNotices) clear() error {
+func (s *sessionNotices) clear() error {
 	var list []listedNotice
 	if err := s.call("GetNotifications", notifyOwner).Store(&list); err != nil {
 		return err
@@ -97,9 +121,17 @@ func ownNotices(list []listedNotice) []uint32 {
 }
 
 // serveNotices gives the tracker a way to the user for as long as this
-// session bus connection lives and the home screen runs.
+// session bus connection lives and the home screen runs. When a call fails,
+// also by a home screen too busy to answer, nobody knows what the user sees:
+// then our notices are cleared and shown anew a little later.
 func serveNotices(c *dbus.Conn, t *btTracker) {
-	s := sessionNotices{c}
+	s := newSessionNotices(c)
+	defer t.dropNotifier(s)
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("bluetooth: notices: panic: %v", r)
+		}
+	}()
 	ch := make(chan *dbus.Signal, 32)
 	c.Signal(ch)
 	defer c.RemoveSignal(ch)
@@ -112,9 +144,25 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 			return
 		}
 	}
+	wait := noticeRetry
+	var retry <-chan time.Time // set only after a failure
+	again := func() {
+		t.dropNotifier(s)
+		retry = time.After(wait)
+		if wait *= 2; wait > noticeRest {
+			wait = noticeRest
+		}
+	}
 	up := func() {
+		retry = nil
+		var there bool
+		if err := c.BusObject().Call("org.freedesktop.DBus.NameHasOwner", 0, notifyName).Store(&there); err != nil || !there {
+			t.dropNotifier(s) // its name coming up is a signal
+			return
+		}
 		if err := s.clear(); err != nil {
-			t.setNotifier(nil) // the home screen is not there yet; its name coming up is a signal
+			log.Printf("bluetooth: the home screen does not answer: %v (trying again)", err)
+			again()
 			return
 		}
 		t.setNotifier(s)
@@ -123,8 +171,11 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 	for {
 		select {
 		case <-c.Context().Done():
-			t.setNotifier(nil)
 			return
+		case <-s.failed:
+			again()
+		case <-retry:
+			up()
 		case sig := <-ch:
 			if sig == nil {
 				continue
@@ -137,12 +188,8 @@ func serveNotices(c *dbus.Conn, t *btTracker) {
 				}
 			case "org.freedesktop.DBus.NameOwnerChanged":
 				var name, before, now string
-				if dbus.Store(sig.Body, &name, &before, &now) != nil || name != notifyName {
-					continue
-				}
-				if now == "" {
-					t.setNotifier(nil)
-				} else {
+				if dbus.Store(sig.Body, &name, &before, &now) == nil && name == notifyName {
+					wait = noticeRetry
 					up()
 				}
 			}

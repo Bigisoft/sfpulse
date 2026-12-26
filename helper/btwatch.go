@@ -35,7 +35,12 @@ func watchBluetooth(t *btTracker) {
 	}
 }
 
-func followBluetooth(t *btTracker) error {
+func followBluetooth(t *btTracker) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
 	// in order: "connected" and the level after it must not change places
 	c, err := dbus.ConnectSystemBus(dbus.WithSignalHandler(dbus.NewSequentialSignalHandler()))
 	if err != nil {

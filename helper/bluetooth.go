@@ -322,6 +322,20 @@ func (t *btTracker) setNotifier(n btNotifier) {
 	})
 }
 
+// dropNotifier is setNotifier(nil) for the session side that is ending; a
+// newer one that has taken over stays.
+func (t *btTracker) dropNotifier(n btNotifier) {
+	t.do(func() {
+		if t.out != n {
+			return
+		}
+		t.out = nil
+		for _, d := range t.devs {
+			d.notice, d.shown = 0, ""
+		}
+	})
+}
+
 // dismissed is told of every notice that was closed by the user.
 func (t *btTracker) dismissed(id uint32) {
 	t.do(func() {

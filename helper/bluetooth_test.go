@@ -345,6 +345,21 @@ func TestBtNoSession(t *testing.T) {
 	b.want("there now", "popup Pad: 20% battery left", "Pad: 20% battery left")
 }
 
+// A session side that ends late must not switch off the one after it.
+func TestBtDropNotifier(t *testing.T) {
+	b := newBtTest(t)
+	b.dropNotifier(&fakeUser{})
+	b.connect()
+	b.level(20)
+	b.want("another one ended", "banner Pad connected - 20% | quiet Pad: 20% battery left", "Pad: 20% battery left")
+	b.dropNotifier(b.u)
+	b.level(10)
+	b.want("ended", "", "Pad: 20% battery left")
+	b.u.kept = map[uint32]string{} // cleared by the session side before it comes back
+	b.setNotifier(b.u)
+	b.want("back", "popup Pad: 10% battery left. Charge it soon.", "Pad: 10% battery left. Charge it soon.")
+}
+
 func TestBtFileHoldsNoNames(t *testing.T) {
 	b := newBtTest(t)
 	b.connect()

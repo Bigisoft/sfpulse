@@ -145,11 +145,22 @@ func (a api) BatteryHealth() (string, *dbus.Error) {
 
 // BluetoothNotices is the switch for the notices about Bluetooth devices.
 func (a api) BluetoothNotices() (string, *dbus.Error) {
-	return toJSON(setReply{OK: true, On: a.h.bt.noticesOn()}), nil
+	return a.bluetooth("BluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.noticesOn()} })
 }
 
 func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
-	return toJSON(setReply{OK: true, On: a.h.bt.setNotices(on)}), nil
+	return a.bluetooth("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
+}
+
+// bluetooth is guard without the helper lock: the tracker has its own.
+func (a api) bluetooth(name string, f func() interface{}) (res string, derr *dbus.Error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s: panic: %v", name, r)
+			res, derr = errJSON(fmt.Sprintf("internal error in %s", name)), nil
+		}
+	}()
+	return toJSON(f()), nil
 }
 
 // Temperatures only reads sysfs; no helper lock.
