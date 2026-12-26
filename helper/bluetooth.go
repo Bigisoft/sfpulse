@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,9 @@ import (
 //     for the end of the call.
 //
 // A level only counts while the device is connected and is forgotten when it
-// disconnects, so an old value is never taken for the present one.
+// disconnects, so an old value is never taken for the present one. What stays
+// in btFile is the last level with the time it was last true, for the list on
+// the Battery tab, where it is shown with its age (reply).
 
 const (
 	btFile   = stateDir + "/bluetooth.json"
@@ -33,7 +36,9 @@ const (
 	btLow    = 20
 	btEmpty  = 10
 	btRearm  = 30
-	btMaxLen = 60 // of a device name, in characters
+	btMaxLen = 60             // of a device name, in characters
+	btKeep   = 90 * 24 * 3600 // seconds a device that stays away is remembered
+	btAway   = 3              // devices that are away in the list, the latest ones
 )
 
 // btLevels holds one value for the whole device, or one each for left, right
@@ -117,6 +122,9 @@ type btNotifier interface {
 type btRecord struct {
 	Warned int  `json:"warned,omitempty"` // last notice since the level was above 30%: 20 or 10
 	Open   bool `json:"open,omitempty"`   // the user has not dismissed it
+	// the last level, for a paired device, and when it was last known to be true
+	Levels *btLevels `json:"levels,omitempty"`
+	Seen   int64     `json:"seen,omitempty"`
 }
 
 type btState struct {
@@ -148,18 +156,23 @@ type btTracker struct {
 
 func newBtTracker(file string) *btTracker {
 	t := &btTracker{file: file, now: func() int64 { return time.Now().Unix() }, devs: map[string]*btDevice{}}
-	if err := readJSONFile(file, &t.st); err != nil {
+	t.load()
+	return t
+}
+
+// load reads what was kept, without devices not seen for a long time.
+func (t *btTracker) load() {
+	if err := readJSONFile(t.file, &t.st); err != nil {
 		t.st = btState{}
 	}
 	if t.st.Devices == nil {
 		t.st.Devices = map[string]*btRecord{}
 	}
 	for a, r := range t.st.Devices {
-		if r == nil {
+		if r == nil || t.now()-r.Seen > btKeep {
 			delete(t.st.Devices, a)
 		}
 	}
-	return t
 }
 
 // cleanName makes a device's own name safe to show: one line, not endless,
@@ -271,6 +284,7 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 		d.paired = *f.paired
 	}
 	if f.connected != nil && *f.connected != d.connected {
+		t.lastSeen(d)
 		d.connected = *f.connected
 		d.levels = btLevels{}
 		d.waiting = d.connected && live
@@ -287,17 +301,109 @@ func (t *btTracker) apply(path string, f btFacts, live bool) {
 func (t *btTracker) setLevels(path string, l btLevels) {
 	t.do(func() {
 		if d := t.devs[path]; d != nil && d.connected {
-			d.levels = l.checked()
+			if l = l.checked(); l.text() == "" {
+				t.lastSeen(d)
+			}
+			d.levels = l
 			t.check(d)
 		}
 	})
 }
 
-// remove forgets a device BlueZ no longer has.
-func (t *btTracker) remove(path string) { t.do(func() { t.drop(path) }) }
+// lastSeen notes that the level of a device was true until now.
+func (t *btTracker) lastSeen(d *btDevice) {
+	if r := t.st.Devices[d.addr]; r != nil && r.Levels != nil && d.connected && d.levels.text() != "" {
+		r.Seen = t.now()
+		t.dirty = true
+	}
+}
+
+// remember keeps the present level of a device the user has paired.
+func (t *btTracker) remember(d *btDevice) {
+	if !d.connected || !d.paired || d.levels.text() == "" {
+		return
+	}
+	r := t.record(d)
+	if r.Levels == nil || r.Levels.text() != d.levels.text() {
+		l := d.levels
+		r.Levels, r.Seen = &l, t.now()
+		t.dirty = true
+	}
+}
+
+// remove takes out a device BlueZ no longer has. With forget nothing is kept
+// of it either: the user has removed the pairing.
+func (t *btTracker) remove(path string, forget bool) {
+	t.do(func() {
+		d := t.devs[path]
+		t.drop(path)
+		if d != nil && forget && t.st.Devices[d.addr] != nil {
+			delete(t.st.Devices, d.addr)
+			t.dirty = true
+		}
+	})
+}
+
+// remembers tells whether anything is kept of a device.
+func (t *btTracker) remembers(path string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	d := t.devs[path]
+	return d != nil && t.st.Devices[d.addr] != nil
+}
+
+type btRow struct {
+	Name      string `json:"name"`
+	Text      string `json:"text"` // "80%" or "left 80%, right 75%, case 40%"
+	Connected bool   `json:"connected"`
+	Ago       int64  `json:"ago"` // seconds since the level was last true, 0 while connected
+}
+
+type btReply struct {
+	OK      bool    `json:"ok"`
+	Devices []btRow `json:"devices"`
+}
+
+// reply lists the connected devices with a level and the paired ones that are
+// away with their last level. The addresses stay here. A connected device
+// without a level is left out: its last one would look like the present one.
+func (t *btTracker) reply() btReply {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var here, away []btRow
+	for _, d := range t.devs {
+		if d.connected {
+			if text := d.levels.text(); text != "" {
+				here = append(here, btRow{Name: d.name, Text: text, Connected: true})
+			}
+			continue
+		}
+		r := t.st.Devices[d.addr]
+		if !d.paired || r == nil || r.Levels == nil {
+			continue
+		}
+		ago := t.now() - r.Seen
+		if ago < 0 { // the clock was changed
+			ago = 0
+		}
+		away = append(away, btRow{Name: d.name, Text: r.Levels.text(), Ago: ago})
+	}
+	sort.Slice(here, func(i, j int) bool { return here[i].Name < here[j].Name })
+	sort.Slice(away, func(i, j int) bool {
+		if away[i].Ago != away[j].Ago {
+			return away[i].Ago < away[j].Ago
+		}
+		return away[i].Name < away[j].Name
+	})
+	if len(away) > btAway {
+		away = away[:btAway]
+	}
+	return btReply{OK: true, Devices: append(append([]btRow{}, here...), away...)}
+}
 
 func (t *btTracker) drop(path string) {
 	if d := t.devs[path]; d != nil {
+		t.lastSeen(d)
 		t.withdraw(d)
 		delete(t.devs, path)
 	}
@@ -353,6 +459,7 @@ func (t *btTracker) dismissed(id uint32) {
 func (t *btTracker) stop() {
 	t.do(func() {
 		for _, d := range t.devs {
+			t.lastSeen(d)
 			if d.notice != 0 && t.out != nil {
 				t.out.closeNotice(d.notice)
 			}
@@ -403,6 +510,7 @@ func (t *btTracker) checkAll() {
 
 // check brings the notices of one device in line with what is known now.
 func (t *btTracker) check(d *btDevice) {
+	t.remember(d)
 	low, side, known := d.levels.lowest()
 	if !d.connected || !known {
 		// not withdrawn for a device the snapshot has not given a level yet:

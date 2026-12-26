@@ -18,7 +18,8 @@
 //     as locked is refused here, whatever the app sends.
 //   - It follows the battery level of connected Bluetooth devices and tells
 //     the user when one connects or runs low (bluetooth.go). BluetoothNotices
-//     and SetBluetoothNotices are the switch for that.
+//     and SetBluetoothNotices are the switch for that, BluetoothBattery is
+//     the list for the app.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
 //     hook: it keeps Android apps whose start at boot was turned off from
 //     starting (bootguard.go). The service does the same when it sees App
@@ -141,6 +142,11 @@ func (a api) background(name, id string, f func(pkg string) bgReply) (string, *d
 // its own small store.
 func (a api) BatteryHealth() (string, *dbus.Error) {
 	return toJSON(a.h.hlth.reply()), nil
+}
+
+// BluetoothBattery lists the Bluetooth devices with their battery level.
+func (a api) BluetoothBattery() (string, *dbus.Error) {
+	return toJSON(a.h.bt.reply()), nil
 }
 
 // BluetoothNotices is the switch for the notices about Bluetooth devices.

@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
+	"path"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -121,12 +123,25 @@ func btSignal(c *dbus.Conn, t *btTracker, sig *dbus.Signal) {
 			t.setCall(state != "none")
 		}
 	default:
-		btObjectSignal(t, sig)
+		btObjectSignal(t, sig, func(path dbus.ObjectPath) bool { return btUnpaired(c, path) })
 	}
 }
 
-// btObjectSignal takes in the signals of BlueZ's objects.
-func btObjectSignal(t *btTracker, sig *dbus.Signal) {
+// btUnpaired tells whether a device BlueZ just took away was removed by the
+// user. When BlueZ stops or loses its adapter all devices go too, but then
+// the adapter is gone with them.
+func btUnpaired(c *dbus.Conn, dev dbus.ObjectPath) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	adapter := dbus.ObjectPath(path.Dir(string(dev)))
+	var addr dbus.Variant
+	return c.Object(bluezName, adapter).CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get",
+		dbus.FlagNoAutoStart, "org.bluez.Adapter1", "Address").Store(&addr) == nil
+}
+
+// btObjectSignal takes in the signals of BlueZ's objects; unpaired is asked
+// about a device that is gone and of which something is remembered.
+func btObjectSignal(t *btTracker, sig *dbus.Signal, unpaired func(dbus.ObjectPath) bool) {
 	switch sig.Name {
 	case "org.freedesktop.DBus.ObjectManager.InterfacesAdded":
 		var path dbus.ObjectPath
@@ -149,7 +164,7 @@ func btObjectSignal(t *btTracker, sig *dbus.Signal) {
 		for _, i := range ifaces {
 			switch i {
 			case bluezDevice:
-				t.remove(string(path))
+				t.remove(string(path), t.remembers(string(path)) && unpaired(path))
 			case bluezLevel:
 				t.setLevels(string(path), btLevels{})
 			}

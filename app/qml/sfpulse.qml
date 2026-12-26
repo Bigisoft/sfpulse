@@ -35,6 +35,7 @@ ApplicationWindow {
     property var prevBattery: null       // last PreviousBattery() reply
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
+    property var btDevices: []           // Bluetooth devices with a battery level, last BluetoothBattery() reply
     property var appsInfo: null          // last Apps() reply without the list
     property alias appsSort: settings.appsSort
     property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
@@ -94,6 +95,16 @@ ApplicationWindow {
         var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60)
         return h > 0 ? qsTr("%1 h %2 min").arg(h).arg(m) : qsTr("%1 min").arg(m)
     }
+    // how long ago, in one unit
+    function ago(s) {
+        var m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24)
+        return m < 1 ? qsTr("just now")
+             : h < 1 ? qsTr("%1 min ago").arg(m)
+             : h === 1 ? qsTr("1 hour ago")
+             : d < 1 ? qsTr("%1 hours ago").arg(h)
+             : d === 1 ? qsTr("1 day ago")
+             : qsTr("%1 days ago").arg(d)
+    }
     // for Silica items that have no textFormat (switches, page headers,
     // notices): without a "<" an app's name cannot become rich text
     function plain(s) {
@@ -146,6 +157,8 @@ ApplicationWindow {
                 syncModel(consumersModel, r.consumers, "id")
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
+        if (Qt.application.active)   // the cover does not show them
+            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : [] }, function () { btDevices = [] })
         if (showPrev)
             refreshPrevious()
     }
