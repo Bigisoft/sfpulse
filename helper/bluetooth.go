@@ -466,8 +466,26 @@ type btRow struct {
 	Name      string `json:"name"`
 	Text      string `json:"text"` // "80%" or "left 80%, right 75%, case 40%"
 	Connected bool   `json:"connected"`
-	Note      string `json:"note"` // left and right are no longer read: "paused", "stopped"
+	Low       int    `json:"low"`  // the lowest of an earbud or the device, -1 when not known
+	Left      int    `json:"left"` // each -1 when not known
+	Right     int    `json:"right"`
+	Box       int    `json:"box"`  // the case
+	Note      string `json:"note"` // left and right are no longer read: "paused", "stopped", "none"
 	Ago       int64  `json:"ago"`  // seconds since the level was last true, 0 while connected
+}
+
+func newBtRow(name string, l btLevels) btRow {
+	or := func(v *int) int {
+		if v == nil {
+			return -1
+		}
+		return *v
+	}
+	row := btRow{Name: name, Text: l.text(), Low: -1, Left: or(l.Left), Right: or(l.Right), Box: or(l.Case)}
+	if low, _, ok := l.lowest(); ok {
+		row.Low = low
+	}
+	return row
 }
 
 type btReply struct {
@@ -485,7 +503,8 @@ func (t *btTracker) reply() btReply {
 	for _, d := range t.devs {
 		if d.connected {
 			if text := d.levels.text(); text != "" {
-				row := btRow{Name: d.name, Text: text, Connected: true}
+				row := newBtRow(d.name, d.levels)
+				row.Connected = true
 				if r := t.st.Devices[d.addr]; r != nil && t.st.LeftRight {
 					row.Note = r.Reader.note(t.now())
 				}
@@ -504,7 +523,9 @@ func (t *btTracker) reply() btReply {
 		if ago < 0 { // the clock was changed
 			ago = 0
 		}
-		away = append(away, btRow{Name: d.name, Text: r.Levels.text(), Ago: ago})
+		row := newBtRow(d.name, *r.Levels)
+		row.Ago = ago
+		away = append(away, row)
 	}
 	sort.Slice(here, func(i, j int) bool { return here[i].Name < here[j].Name })
 	sort.Slice(away, func(i, j int) bool {

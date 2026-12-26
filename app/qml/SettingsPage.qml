@@ -24,32 +24,32 @@ Page {
                 id: bluetooth
                 name: "BluetoothNotices"
                 text: qsTr("Bluetooth battery notices")
-                description: qsTr("Tells the level when a device connects, and at 20% and 10%.")
+                description: qsTr("When a device connects, and at 20% and 10%.")
             }
             ServiceSwitch {
                 id: leftRight
                 name: "LeftRight"
                 text: qsTr("Left and right earbud")
-                description: stopped ? qsTr("Stopped after problems. Turn it off and on to try again.")
-                                     : qsTr("Connects to the earbuds briefly, only when nothing plays.")
+                description: stopped ? qsTr("Stopped after problems. Off and on tries again.")
+                                     : qsTr("Asks the earbuds briefly while nothing plays.")
             }
             ServiceSwitch {
                 id: drain
                 name: "DrainWarnings"
                 text: qsTr("Drain warnings")
-                description: qsTr("When an app or the battery drain is unusual with the screen off.")
+                description: qsTr("When the drain is unusual with the screen off.")
             }
             ServiceSwitch {
                 id: asleep
                 name: "SleepReminders"
                 text: qsTr("Reminders of sleeping apps")
-                description: qsTr("Once, when an app you stopped has been asleep for a day.")
+                description: qsTr("Once, when an app was asleep for a day.")
             }
             TextSwitch {
                 automaticCheck: false
                 checked: !!page.updateChecks && page.updateChecks.value !== false
                 text: qsTr("Check for updates")
-                description: qsTr("Asks GitHub once a day, for all add-ons that check this way.")
+                description: qsTr("Once a day on GitHub, for all your add-ons.")
                 onClicked: page.updateChecks.value = !checked
             }
         }

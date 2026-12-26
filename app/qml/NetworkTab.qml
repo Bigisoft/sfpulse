@@ -27,9 +27,9 @@ TabItem {
             width: list.width
             Item { width: 1; height: root.topMargin }
             SummaryRow {
-                visible: !!app.dataUse && app.dataUse.available
+                visible: app.helperUp && (!app.dataUse || app.dataUse.available)   // its place is kept until the figure is there
                 label: qsTr("Data today")
-                value: visible ? app.dataText(app.dataTotal(app.dataUse.today)) : ""
+                value: app.dataUse ? app.dataText(app.dataTotal(app.dataUse.today)) : ""
                 onClicked: app.openData()
             }
             SectionHeader {
@@ -46,25 +46,17 @@ TabItem {
         section.property: "appId"
         section.delegate: Item {
             readonly property var meta: app.netApps[section] || { name: section, icon: "", kind: "system", count: 0 }
-            readonly property bool mono: !meta.icon || meta.icon.indexOf("icon-m-") === 0
             width: list.width
             height: Theme.itemSizeExtraSmall
 
-            Image {
+            AppIcon {
                 id: secIcon
                 x: Theme.horizontalPageMargin
                 anchors.verticalCenter: parent.verticalCenter
-                width: Theme.iconSizeSmall; height: width
-                sourceSize { width: width; height: height }
-                source: parent.mono ? "" : app.iconUrl(parent.meta.icon, parent.meta.kind)
-                asynchronous: true
-            }
-            HighlightImage {
-                anchors.centerIn: secIcon
-                width: Theme.iconSizeSmall; height: width
-                sourceSize { width: width; height: height }
-                source: parent.mono ? app.iconUrl(parent.meta.icon, parent.meta.kind) : ""
-                color: Theme.highlightColor
+                width: Theme.iconSizeSmall
+                icon: parent.meta.icon || ""
+                kind: parent.meta.kind
+                tint: Theme.highlightColor
             }
             Label {
                 id: secName

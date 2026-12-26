@@ -590,3 +590,16 @@ func TestOwnNotices(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestBtRowFigures(t *testing.T) {
+	r := newBtRow("Pad", btLevels{Left: pct(90), Right: pct(100), Case: pct(40)})
+	if r.Low != 90 || r.Left != 90 || r.Right != 100 || r.Box != 40 {
+		t.Errorf("pair: %+v", r)
+	}
+	if r = newBtRow("Box", btLevels{Level: pct(0)}); r.Low != 0 || r.Left != -1 || r.Right != -1 || r.Box != -1 {
+		t.Errorf("one value: %+v", r)
+	}
+	if r = newBtRow("Pad", btLevels{Case: pct(40)}); r.Low != -1 {
+		t.Errorf("only the case: %+v", r)
+	}
+}

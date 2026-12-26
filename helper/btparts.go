@@ -29,7 +29,7 @@ import (
 //   - Three failures in a row end it for a device. So does, at once, the loss
 //     of its sound connection during a visit. A device that disconnects within
 //     partsGuard after one was perhaps just put away: the first time is a
-//     pause for a day, the second one ends it too. Only turning the switch off
+//     pause for a day, a second one within a week ends it too. Only turning the switch off
 //     and on again starts anew. The list and the settings say so (stopped).
 //
 // All state is in btTracker, under its lock.
@@ -40,9 +40,10 @@ const (
 	partsEvery  = 3600 // seconds between visits
 	partsRetry  = 600  // seconds after a visit without a result, also across connections
 	partsFresh  = partsEvery + 300
-	partsPause  = 24 * 3600 // seconds without visits after the first loss
-	partsBusy   = 60        // seconds until the next look when there was sound
-	partsTidy   = 60        // seconds until the next try to end a link that is left
+	partsPause  = 24 * 3600     // seconds without visits after the first loss
+	partsBusy   = 60            // seconds until the next look when there was sound
+	partsForget = 7 * 24 * 3600 // seconds after which an earlier loss no longer counts
+	partsTidy   = 60            // seconds until the next try to end a link that is left
 	partsTries  = 3
 )
 
@@ -111,22 +112,29 @@ var (
 
 // btReads is what is kept of the visits to a device.
 type btReads struct {
-	Last  int64  `json:"last,omitempty"`  // start of the last visit
-	OK    bool   `json:"ok,omitempty"`    // it gave levels
-	Fails int    `json:"fails,omitempty"` // in a row
-	Stop  string `json:"stop,omitempty"`  // why there are no more visits: failed, lost, other
-	Lost  int    `json:"lost,omitempty"`  // times it disconnected soon after a visit
-	Pause int64  `json:"pause,omitempty"` // no visits until then
-	Kind  bool   `json:"kind,omitempty"`  // it has the service for left and right
+	Last   int64  `json:"last,omitempty"`   // start of the last visit
+	OK     bool   `json:"ok,omitempty"`     // it gave levels
+	Fails  int    `json:"fails,omitempty"`  // in a row
+	Stop   string `json:"stop,omitempty"`   // why there are no more visits: failed, lost, other
+	Lost   int    `json:"lost,omitempty"`   // times it disconnected soon after a visit
+	LostAt int64  `json:"lostAt,omitempty"` // the last of them
+	Pause  int64  `json:"pause,omitempty"`  // no visits until then
+	Kind   bool   `json:"kind,omitempty"`   // it has the service for left and right
+	Worn   bool   `json:"worn,omitempty"`   // it calls itself headphones or a headset
 }
 
 func (v *btReads) paused(now int64) bool { return now < v.Pause }
 
 // note is what the list says about a device that is no longer visited. A
-// speaker or a car, which knows no left and right, has nothing to say.
+// speaker or a car, which knows no left and right, has nothing to say; a pair
+// of headphones that never answered says that.
 func (v *btReads) note(now int64) string {
 	switch {
-	case v == nil || !v.Kind:
+	case v == nil:
+	case !v.Kind:
+		if v.Worn && (v.Stop == "failed" || v.Stop == "other") {
+			return "none"
+		}
 	case v.Stop == "failed" || v.Stop == "lost":
 		return "stopped"
 	case v.Stop == "" && v.paused(now):
@@ -363,6 +371,10 @@ func (t *btTracker) lostSound(g partsTarget, away bool) {
 		}
 		v := r.Reader
 		t.dirty = true
+		if t.now()-v.LostAt > partsForget {
+			v.Lost = 0
+		}
+		v.LostAt = t.now()
 		if v.Lost++; away && v.Lost < 2 {
 			v.Pause = t.now() + partsPause
 			log.Printf("bluetooth: left and right: the device disconnected soon after a visit, the next one is tomorrow")
@@ -377,6 +389,17 @@ func (t *btTracker) isKind(g partsTarget) {
 	t.do(func() {
 		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil && !r.Reader.Kind {
 			r.Reader.Kind = true
+			t.dirty = true
+		}
+	})
+}
+
+func (t *btTracker) isWorn(g partsTarget, d map[string]dbus.Variant) {
+	icon, _ := d["Icon"].Value().(string)
+	worn := icon == "audio-headphones" || icon == "audio-headset"
+	t.do(func() {
+		if r := t.st.Devices[g.addr]; r != nil && r.Reader != nil && r.Reader.Worn != worn {
+			r.Reader.Worn = worn
 			t.dirty = true
 		}
 	})
@@ -619,6 +642,7 @@ func (r *partsReader) read(ctx context.Context, l partsLink, g partsTarget, befo
 	if !isAudio(d) {
 		return none, errOther
 	}
+	r.t.isWorn(g, d)
 	*before = soundChannels(objs, g.path)
 	*sent = true
 	side, err := r.search(ctx, l, objs, adapter, g)
