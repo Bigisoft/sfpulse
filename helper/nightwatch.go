@@ -75,6 +75,10 @@ func (h *helper) screenEdge(on bool, at int64) {
 	e := readEdge(at)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.readData(on) // the screen was off until now when it goes on
+	if r := h.night.st.Cur; r != nil && on {
+		r.Loads = h.loads(r.Data)
+	}
 	if !on {
 		h.night.screenOff(e)
 		return
