@@ -26,6 +26,14 @@ Page {
 
             PageHeader { title: qsTr("Data"); description: page.a ? app.plain(page.a.name) : "" }
 
+            AppIcon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: Theme.iconSizeLauncher
+                visible: !!page.a
+                icon: page.a ? page.a.icon : ""
+                kind: page.a ? page.a.kind : ""
+            }
+
             Repeater {
                 model: page.a ? [{ name: qsTr("Today"), use: page.a.today }, { name: qsTr("This month"), use: page.a.month }] : []
                 Column {

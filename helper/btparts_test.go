@@ -887,3 +887,34 @@ func TestPartsPutAwaySlowly(t *testing.T) {
 		t.Errorf("not a pause: %+v", r)
 	}
 }
+
+func TestPartsAnOldLossIsForgotten(t *testing.T) {
+	p := newPartsTest(t)
+	p.r.limits.guard = 100 * time.Millisecond
+	p.putAway()
+	p.clock += partsForget + 1
+	p.putAway()
+	if r := p.reads(); r.Stop != "" || r.Lost != 1 {
+		t.Fatalf("a week later it is the first time again: %+v", r)
+	}
+}
+
+func TestPartsNeverAnswered(t *testing.T) {
+	for icon, want := range map[string]string{"audio-headset": "Pad 100% none", "audio-card": "Pad 100%"} {
+		p := newPartsTest(t)
+		p.f.set(padPath, bluezDevice, "Icon", icon)
+		p.f.mu.Lock()
+		p.f.found = nil
+		p.f.mu.Unlock()
+		for i := 0; i < partsTries; i++ {
+			p.pass(700)
+		}
+		if r := p.reads(); r.Stop != "failed" {
+			t.Fatalf("%s: %+v", icon, r)
+		}
+		p.wantList(icon, want)
+		if p.leftRightReply().Stopped {
+			t.Errorf("%s: nothing was stopped that ever worked", icon)
+		}
+	}
+}
