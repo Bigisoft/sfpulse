@@ -202,6 +202,35 @@ TabItem {
                 }
             }
 
+            // the last night, one line; its page has the rest
+            BackgroundItem {
+                visible: !root.prev && !!app.night && !!app.night.last
+                width: parent.width
+                height: visible ? Theme.itemSizeSmall : 0
+                onClicked: app.openNight()
+                Label {
+                    id: nightLabel
+                    x: Theme.horizontalPageMargin
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Last night")
+                    color: parent.highlighted ? Theme.highlightColor : Theme.primaryColor
+                }
+                Label {
+                    anchors { left: nightLabel.right; leftMargin: Theme.paddingLarge
+                              right: nightArrow.left; rightMargin: Theme.paddingMedium
+                              verticalCenter: parent.verticalCenter }
+                    horizontalAlignment: Text.AlignRight
+                    truncationMode: TruncationMode.Fade
+                    color: Theme.highlightColor
+                    text: app.night && app.night.last ? app.nightLoss(app.night.last) : ""
+                }
+                Icon {
+                    id: nightArrow
+                    anchors { right: parent.right; rightMargin: Theme.horizontalPageMargin; verticalCenter: parent.verticalCenter }
+                    source: "image://theme/icon-m-right"
+                }
+            }
+
             // connected Bluetooth devices, then the ones last seen
             Column {
                 width: parent.width
