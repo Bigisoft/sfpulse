@@ -1,6 +1,7 @@
 package main
 
 import (
+	_ "embed"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,33 +12,9 @@ import (
 
 // settingsPage is a made-up page with only what sfpulse-settings-page.sh
 // looks for. The real page belongs to Jolla and is not copied here.
-const settingsPage = `import QtQuick 2.0
-import Sailfish.Silica 1.0
-
-Page {
-    id: appPage
-
-    property string packageName
-    property bool starts
-
-    Column {
-        width: parent.width
-
-        TextSwitch {
-            text: "First"
-        }
-
-        TextSwitch {
-            text: "Example"
-            onClicked: {
-                bus.typedCall("setAppStartOnBootup", [{"type": "b", "value": !appPage.starts}])
-            }
-        }
-
-        Label { text: "After" }
-    }
-}
-`
+//
+//go:embed testdata/settings-page.qml
+var settingsPage string
 
 type pageDir struct {
 	t    *testing.T
