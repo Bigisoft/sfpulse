@@ -31,7 +31,7 @@ func TestWokenBy(t *testing.T) {
 		t.Fatalf("nothing counted: %v", r)
 	}
 	// the Wi-Fi counters move together: the busiest speaks for it
-	r := wokenBy(map[string]int64{"WLAN interrupt": 60, "WLAN_main_thread": 50, "bt_drv_io": 20, "NETLINK": 5, "eventpoll": 15, "idle": 0})
+	r := wokenBy(map[string]int64{"WLAN interrupt": 60, "WLAN_main_thread": 50, "bt_drv_io": 20, "NETLINK": 5, "eventpoll": 20, "idle": 0})
 	want := []wokenRow{{Name: "Wi-Fi", Pct: 60}, {Name: "Bluetooth", Pct: 20}, {Pct: 20, Raw: "eventpoll, NETLINK"}}
 	if len(r) != len(want) {
 		t.Fatalf("rows: %+v", r)
@@ -52,7 +52,7 @@ func TestReadWakeups(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, d, "wakeup_count"), []byte(f[1]), 0600)
 	}
 	m := readWakeups(dir)
-	if len(m) != 2 || m["WLAN interrupt"] != 7 || m["twin"] != 5 {
+	if len(m) != 3 || m["wakeup1"] != (wakeCount{"WLAN interrupt", 7}) || m["wakeup3"] != (wakeCount{"twin", 3}) {
 		t.Fatalf("read: %v", m)
 	}
 	if m := readWakeups(filepath.Join(dir, "none")); m == nil || len(m) != 0 {
@@ -61,13 +61,15 @@ func TestReadWakeups(t *testing.T) {
 }
 
 func TestSleepMarksSince(t *testing.T) {
-	a := sleepMarks{ok: true, slept: 100, sleeps: 10, blocked: 4, sources: map[string]int64{"a": 5, "b": 9, "same": 1}}
-	b := sleepMarks{ok: true, slept: 400, sleeps: 15, blocked: 4, sources: map[string]int64{"a": 8, "b": 2, "new": 3, "same": 1}}
+	a := sleepMarks{ok: true, slept: 100, sleeps: 10, blocked: 4, sources: map[string]wakeCount{
+		"w1": {"a", 5}, "w2": {"b", 9}, "w3": {"same", 1}, "w4": {"twin", 4500}, "w5": {"twin", 500}, "w6": {"old", 3}}}
+	b := sleepMarks{ok: true, slept: 400, sleeps: 15, blocked: 4, sources: map[string]wakeCount{
+		"w1": {"a", 8}, "w2": {"b", 2}, "w3": {"same", 1}, "w4": {"twin", 4510}, "w6": {"new", 4}}}
 	d := b.since(a)
 	if !d.ok || d.slept != 300 || d.sleeps != 5 || d.blocked != 0 {
 		t.Fatalf("difference: %+v", d)
 	}
-	if len(d.sources) != 3 || d.sources["a"] != 3 || d.sources["b"] != 2 || d.sources["new"] != 3 {
+	if len(d.sources) != 4 || d.sources["a"] != 3 || d.sources["b"] != 2 || d.sources["new"] != 4 || d.sources["twin"] != 10 {
 		t.Fatalf("sources: %v", d.sources)
 	}
 	if d := a.since(b); d.ok {

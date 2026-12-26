@@ -415,6 +415,10 @@ func main() {
 			h.minute(b)
 			h.bat.save()
 			h.mu.Unlock()
+			e := readEdge(time.Now().Unix())
+			h.mu.Lock()
+			h.night.stop(e, h.busiest)
+			h.mu.Unlock()
 			h.bt.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return

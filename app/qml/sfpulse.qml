@@ -226,9 +226,13 @@ ApplicationWindow {
     function timeText(t) {
         return Qt.formatTime(new Date(t * 1000), "hh:mm")
     }
+    function dateTimeText(t) {
+        return Qt.formatDateTime(new Date(t * 1000), "d MMM hh:mm")
+    }
     // what a night cost, in words
     function nightLoss(n) {
         return n.charged ? qsTr("On the charger")
+             : n.lost < 0 ? qsTr("Not known")
              : n.lost === 0 ? qsTr("Less than 1%")
              : qsTr("%1% (%2% per hour)").arg(n.lost).arg(n.rate.toFixed(1))
     }

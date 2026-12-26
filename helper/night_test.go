@@ -14,7 +14,7 @@ type nightTest struct {
 
 func newNightTest(t *testing.T) *nightTest {
 	return &nightTest{t: t, nightTracker: newNightTracker(filepath.Join(t.TempDir(), "nights.json")),
-		marks: sleepMarks{ok: true, sources: map[string]int64{}}}
+		marks: sleepMarks{ok: true, sources: map[string]wakeCount{}}}
 }
 
 // clock is a time on 10 March (or the days after, hours above 24).
@@ -24,7 +24,7 @@ func clock(hour, min int) int64 {
 
 func (n *nightTest) edge(at int64, pct int, charger bool) edge {
 	m := n.marks
-	m.sources = map[string]int64{}
+	m.sources = map[string]wakeCount{}
 	for k, v := range n.marks.sources {
 		m.sources[k] = v
 	}
@@ -44,7 +44,8 @@ func (n *nightTest) rest(from, to int64, fromPct, toPct int, slept float64, woke
 	n.screenOff(n.edge(from, fromPct, false))
 	n.marks.slept += slept
 	n.marks.sleeps += woken
-	n.marks.sources["WLAN interrupt"] += woken
+	w := n.marks.sources["wakeup1"]
+	n.marks.sources["wakeup1"] = wakeCount{"WLAN interrupt", w.n + woken}
 	n.screenOn(n.edge(to, toPct, false), testBusy)
 }
 
@@ -159,5 +160,62 @@ func TestNightClockSetBack(t *testing.T) {
 	n.rest(clock(23, 0), clock(31, 0), 79, 70, 1, 1)
 	if n.reply(clock(31, 1)).Last == nil {
 		t.Fatal("no report afterwards")
+	}
+}
+
+func TestNightPluggedInInTheMorning(t *testing.T) {
+	n := newNightTest(t)
+	n.screenOff(n.edge(clock(23, 0), 80, false))
+	d, onBattery := n.screenOn(n.edge(clock(31, 0), 74, true), testBusy)
+	if !d.ok || !onBattery {
+		t.Fatal("the night was on battery")
+	}
+	n.screenOff(n.edge(clock(31, 1), 74, true)) // goes on on the charger
+	n.minute(clock(31, 30), 0, true, false, nil)
+	n.screenOn(n.edge(clock(32, 0), 90, true), testBusy)
+	if l := n.reply(clock(32, 1)).Last; l == nil || l.Charged || l.Lost != 6 || l.End != clock(31, 0) {
+		t.Fatalf("last night: %+v", l)
+	}
+}
+
+func TestNightUnpluggedAtBedtime(t *testing.T) {
+	n := newNightTest(t)
+	n.screenOff(n.edge(clock(21, 0), 40, true))
+	n.screenOn(n.edge(clock(23, 0), 90, false), testBusy)
+	n.screenOff(n.edge(clock(23, 1), 90, false))
+	if _, onBattery := n.screenOn(n.edge(clock(31, 0), 85, false), testBusy); !onBattery {
+		t.Fatal("the night was on battery")
+	}
+	if l := n.reply(clock(31, 1)).Last; l == nil || l.Charged || l.Lost != 5 || l.Start != clock(23, 1) {
+		t.Fatalf("last night: %+v", l)
+	}
+}
+
+func TestNightServiceRestart(t *testing.T) {
+	n := newNightTest(t)
+	n.screenOff(n.edge(clock(23, 0), 80, false))
+	n.stop(n.edge(clock(23, 50), 79, false), testBusy)
+	n.nightTracker = newNightTracker(n.path)
+	n.rest(clock(23, 50)+3, clock(31, 0), 79, 74, 1, 1)
+	if l := n.reply(clock(31, 1)).Last; l == nil || l.Start != clock(23, 0) || l.Lost != 6 {
+		t.Fatalf("last night: %+v", l)
+	}
+}
+
+func TestNightTwoRests(t *testing.T) {
+	n := newNightTest(t)
+	n.rest(clock(22, 0), clock(26, 30), 80, 77, 1, 1)
+	n.minute(clock(27, 5), 60, false, false, nil)
+	n.rest(clock(27, 10), clock(31, 0), 75, 73, 1, 1)
+	if r := n.reply(clock(31, 1)); len(r.Nights) != 1 || r.Last == nil || r.Last.End != clock(26, 30) {
+		t.Fatalf("nights: %+v", r)
+	}
+}
+
+func TestNightLevelNotRead(t *testing.T) {
+	n := newNightTest(t)
+	n.rest(clock(23, 0), clock(31, 0), 80, -1, 1, 1)
+	if l := n.reply(clock(31, 1)).Last; l == nil || l.Lost != -1 || l.Rate != 0 {
+		t.Fatalf("last night: %+v", l)
 	}
 }

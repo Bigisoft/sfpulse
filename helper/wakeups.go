@@ -24,10 +24,25 @@ const (
 // sleepMarks is one reading of the counters. They only grow until a reboot.
 type sleepMarks struct {
 	ok      bool
-	slept   float64          // seconds asleep since boot
-	sleeps  int64            // completed sleeps; each one ended with a wake-up
-	blocked int64            // sleeps that did not come about
-	sources map[string]int64 // by the kernel's own name: events that ended or prevented a sleep
+	slept   float64              // seconds asleep since boot
+	sleeps  int64                // completed sleeps; each one ended with a wake-up
+	blocked int64                // sleeps that did not come about
+	sources map[string]wakeCount // one entry per source, as the kernel lists them
+}
+
+// wakeCount is how many events of one source ended or prevented a sleep.
+// Sources can share a name, and come and go.
+type wakeCount struct {
+	name string
+	n    int64
+}
+
+// sleepCount is what happened between two readings.
+type sleepCount struct {
+	ok              bool
+	slept           float64
+	sleeps, blocked int64
+	sources         map[string]int64 // by the kernel's own name
 }
 
 var processStart = time.Now()
@@ -45,10 +60,9 @@ func readSleepMarks() sleepMarks {
 	return m
 }
 
-// readWakeups reads the wake-up count of every source that has one. Sources
-// can share a name.
-func readWakeups(dir string) map[string]int64 {
-	out := map[string]int64{}
+// readWakeups reads the wake-up count of every source that has one.
+func readWakeups(dir string) map[string]wakeCount {
+	out := map[string]wakeCount{}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return out
@@ -57,17 +71,17 @@ func readWakeups(dir string) map[string]int64 {
 		p := filepath.Join(dir, e.Name())
 		if n, ok := readInt64(p + "/wakeup_count"); ok && n > 0 {
 			if name := readTrim(p + "/name"); name != "" {
-				out[name] += n
+				out[e.Name()] = wakeCount{name, n}
 			}
 		}
 	}
 	return out
 }
 
-// since is what was counted between two readings. A counter that went back
-// belongs to a source that came anew, so all of it counts.
-func (m sleepMarks) since(before sleepMarks) sleepMarks {
-	d := sleepMarks{sources: map[string]int64{}}
+// since is what was counted between two readings. An entry that has another
+// name now or went back is a new source, so all of it counts.
+func (m sleepMarks) since(before sleepMarks) sleepCount {
+	d := sleepCount{sources: map[string]int64{}}
 	if !m.ok || !before.ok || m.sleeps < before.sleeps || m.blocked < before.blocked || m.slept < before.slept-1 {
 		return d
 	}
@@ -76,11 +90,13 @@ func (m sleepMarks) since(before sleepMarks) sleepMarks {
 	if d.slept < 0 {
 		d.slept = 0
 	}
-	for name, n := range m.sources {
-		if b := before.sources[name]; n > b {
-			d.sources[name] = n - b
-		} else if n < b {
-			d.sources[name] = n
+	for entry, c := range m.sources {
+		n := c.n
+		if b := before.sources[entry]; b.name == c.name && b.n <= n {
+			n -= b.n
+		}
+		if n > 0 {
+			d.sources[c.name] += n
 		}
 	}
 	return d
@@ -125,7 +141,7 @@ type wokenRow struct {
 
 // wokenBy groups the counts. One wake-up by Wi-Fi moves several of its
 // counters (interrupt, driver thread, ...), so the busiest one speaks for a
-// part, and only shares are given, not how many wake-ups each part caused.
+// part, for the unknown ones together too, and only shares are given, not how many wake-ups each part caused.
 func wokenBy(sources map[string]int64) []wokenRow {
 	kinds := map[string]int64{}
 	var unknown []string
@@ -141,7 +157,9 @@ func wokenBy(sources map[string]int64) []wokenRow {
 			continue
 		}
 		unknown = append(unknown, name)
-		other += n
+		if n > other {
+			other = n
+		}
 	}
 	total = other
 	for _, n := range kinds {

@@ -15,7 +15,14 @@ Page {
         return m
     }
 
-    onStatusChanged: if (status === PageStatus.Activating) app.refreshNight()
+    // also when Pulse comes back to the front with this page open
+    Timer {
+        interval: 60000
+        repeat: true
+        triggeredOnStart: true
+        running: page.status === PageStatus.Active && Qt.application.active
+        onTriggered: app.refreshNight()
+    }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -31,7 +38,10 @@ Page {
 
             PageHeader {
                 title: qsTr("Last night")
-                description: page.n ? app.timeText(page.n.start) + " - " + app.timeText(page.n.end) : ""
+                // a phone left alone for days needs the dates too
+                description: !page.n ? "" : page.n.end - page.n.start < 16 * 3600
+                             ? app.timeText(page.n.start) + " - " + app.timeText(page.n.end)
+                             : app.dateTimeText(page.n.start) + " - " + app.dateTimeText(page.n.end)
             }
 
             Label {
@@ -49,7 +59,7 @@ Page {
                 value: page.n ? app.nightLoss(page.n) : ""
             }
             DetailItem {
-                visible: !!page.n && !page.n.charged && page.r.usual >= 0
+                visible: !!page.n && !page.n.charged && page.n.lost >= 0 && page.r.usual >= 0
                 label: qsTr("Usual")
                 value: visible ? qsTr("%1% per hour").arg(page.r.usual.toFixed(1)) : ""
             }
@@ -116,7 +126,7 @@ Page {
                             height: Math.max(Theme.paddingSmall / 2, parent.height * modelData.rate / page.maxRate)
                             radius: Theme.paddingSmall / 2
                             color: index === page.bars.length - 1 ? Theme.highlightColor : Theme.secondaryHighlightColor
-                            opacity: modelData.charged ? 0.3 : 1
+                            opacity: modelData.charged || modelData.lost < 0 ? 0.3 : 1
                         }
                     }
                 }

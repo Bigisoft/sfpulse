@@ -19,6 +19,11 @@ import (
 // it goes on, so the report never wakes the phone itself. The processor time
 // of the apps comes from the recorder's minute, which runs anyway.
 
+//
+// The loss only means something for a rest off the charger. So plugging in
+// or out ends a rest, and a phone that is plugged in in the morning had its
+// night on battery.
+
 const (
 	nightFile   = stateDir + "/nights.json"
 	nightGlance = 2 * 60
@@ -69,14 +74,15 @@ type nightTracker struct {
 	off  bool // the screen is off
 	// the last edge to "off" of this run; not kept, as the counters of
 	// another run of the service cannot be compared
-	offAt int64
-	mark  sleepMarks
+	offAt   int64
+	mark    sleepMarks
+	charged bool // the charger was seen since then
 }
 
 // edge is what is read when the screen goes off or on.
 type edge struct {
 	at      int64
-	pct     int
+	pct     int // -1 when it could not be read
 	charger bool
 	marks   sleepMarks
 }
@@ -98,7 +104,7 @@ func (n *nightTracker) save() {
 // coreSecs is how much of a stretch lies between midnight and nightTo, local time.
 func coreSecs(from, to int64) int64 {
 	var sum int64
-	t := time.Unix(from, 0)
+	t := localTime(from)
 	for d := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location()); d.Unix() < to; d = d.AddDate(0, 0, 1) {
 		a, b := d.Unix(), time.Date(d.Year(), d.Month(), d.Day(), nightTo, 0, 0, 0, d.Location()).Unix()
 		if a < from {
@@ -121,10 +127,22 @@ func (r *nightRec) isNight() bool {
 // over tells whether a rest that was interrupted at r.End has ended by now.
 func (r *nightRec) over(now int64) bool {
 	limit := int64(nightGlance)
-	if time.Unix(r.End, 0).Hour() < nightTo {
+	if localTime(r.End).Hour() < nightTo {
 		limit = nightBreak
 	}
 	return now-r.End > limit || now < r.End
+}
+
+// addNight adds a rest to the nights. Of two in the same night, with a longer
+// time awake in between, the longer one is the night.
+func addNight(all []nightRec, r nightRec) []nightRec {
+	if i := len(all) - 1; i >= 0 && localTime(all[i].End).Format("2006-01-02") == localTime(r.End).Format("2006-01-02") {
+		if all[i].OffSecs >= r.OffSecs {
+			return all
+		}
+		all = all[:i]
+	}
+	return append(all, r)
 }
 
 // finish closes the rest going on; a night is kept.
@@ -138,7 +156,7 @@ func (n *nightTracker) finish() {
 		return
 	}
 	r.CPU = nil
-	n.st.Nights = append(n.st.Nights, *r)
+	n.st.Nights = addNight(n.st.Nights, *r)
 	if len(n.st.Nights) > maxNights {
 		n.st.Nights = append([]nightRec(nil), n.st.Nights[len(n.st.Nights)-maxNights:]...)
 	}
@@ -150,10 +168,9 @@ func (n *nightTracker) screenOff(e edge) {
 	if n.off {
 		return
 	}
-	n.off, n.offAt, n.mark = true, e.at, e.marks
+	n.off, n.offAt, n.mark, n.charged = true, e.at, e.marks, e.charger
 	if r := n.st.Cur; r != nil {
-		if !r.over(e.at) {
-			r.Charged = r.Charged || e.charger
+		if !r.over(e.at) && r.Charged == e.charger {
 			return
 		}
 		n.finish()
@@ -163,9 +180,9 @@ func (n *nightTracker) screenOff(e edge) {
 }
 
 // screenOn adds the stretch since the screen went off. It returns what the
-// kernel counted in it (ok only when known) and whether all of it was off
-// the charger as far as the edges tell.
-func (n *nightTracker) screenOn(e edge, busy func(map[string]float64) []nightApp) (d sleepMarks, onBattery bool) {
+// kernel counted in it (ok only when known) and whether it was off the
+// charger. A charger at the very end was only just plugged in.
+func (n *nightTracker) screenOn(e edge, busy func(map[string]float64) []nightApp) (d sleepCount, onBattery bool) {
 	if !n.off {
 		return
 	}
@@ -178,7 +195,8 @@ func (n *nightTracker) screenOn(e edge, busy func(map[string]float64) []nightApp
 	secs := float64(e.at - n.offAt)
 	r.End = e.at
 	r.OffSecs += secs
-	r.Charged = r.Charged || e.charger || e.pct > r.EndPct && r.EndPct > 0
+	n.charged = n.charged || e.pct > r.EndPct && r.EndPct >= 0
+	r.Charged = r.Charged || n.charged
 	r.EndPct = e.pct
 	if d = e.marks.since(n.mark); d.ok {
 		d.slept = math.Min(d.slept, secs)
@@ -194,7 +212,17 @@ func (n *nightTracker) screenOn(e edge, busy func(map[string]float64) []nightApp
 	if r.isNight() {
 		n.save() // a restart of the service must not lose it
 	}
-	return d, !r.Charged
+	return d, !n.charged
+}
+
+// stop closes the stretch going on when the service ends. The next run goes
+// on with the rest if it starts soon, after an update for example.
+func (n *nightTracker) stop(e edge, busy func(map[string]float64) []nightApp) {
+	if !n.off {
+		return
+	}
+	n.screenOn(e, busy)
+	n.save()
 }
 
 // minute takes in the recorder's minute: processor seconds per app, unless
@@ -210,6 +238,7 @@ func (n *nightTracker) minute(now int64, screenSecs float64, charger, android bo
 		}
 		return
 	}
+	n.charged = n.charged || charger
 	r.Charged = r.Charged || charger
 	r.Android = r.Android || android
 	if screenSecs > 0 {
@@ -231,7 +260,7 @@ type nightJSON struct {
 	Start    int64      `json:"start"`
 	End      int64      `json:"end"`
 	Charged  bool       `json:"charged"`
-	Lost     int        `json:"lost"`     // % of the battery
+	Lost     int        `json:"lost"`     // % of the battery, -1 when not known
 	Rate     float64    `json:"rate"`     // % per hour
 	SleptPct float64    `json:"sleptPct"` // -1 when not known
 	Woken    int64      `json:"woken"`
@@ -248,9 +277,11 @@ type nightReply struct {
 	Nights []nightJSON `json:"nights"` // the latest ones, newest first, without the lists
 }
 
+func (r nightRec) lossKnown() bool { return !r.Charged && r.StartPct >= 0 && r.EndPct >= 0 }
+
 func (r nightRec) rate() float64 {
 	hours := float64(r.End-r.Start) / 3600
-	if r.Charged || hours <= 0 {
+	if !r.lossKnown() || hours <= 0 {
 		return 0
 	}
 	return math.Max(0, float64(r.StartPct-r.EndPct)) / hours
@@ -259,7 +290,9 @@ func (r nightRec) rate() float64 {
 func (r nightRec) reply() nightJSON {
 	j := nightJSON{Start: r.Start, End: r.End, Charged: r.Charged, SleptPct: -1, Woken: r.Woken, Blocked: r.Blocked,
 		Android: r.Android, WokenBy: wokenBy(r.Sources), Busy: r.Busy}
-	if !r.Charged && r.StartPct > r.EndPct {
+	if !r.Charged && !r.lossKnown() {
+		j.Lost = -1
+	} else if !r.Charged && r.StartPct > r.EndPct {
 		j.Lost = r.StartPct - r.EndPct
 		j.Rate = round1(r.rate())
 	}
@@ -275,7 +308,7 @@ func (r nightRec) reply() nightJSON {
 func (n *nightTracker) reply(now int64) nightReply {
 	all := append([]nightRec(nil), n.st.Nights...)
 	if !n.off && n.st.Cur.isNight() {
-		all = append(all, *n.st.Cur) // the phone was just picked up
+		all = addNight(all, *n.st.Cur) // the phone was just picked up
 	}
 	rep := nightReply{OK: true, Usual: -1, Nights: []nightJSON{}}
 	var rates []float64
@@ -284,7 +317,7 @@ func (n *nightTracker) reply(now int64) nightReply {
 		if len(rep.Nights) == 0 && now-all[i].End < 24*3600 {
 			last := j
 			rep.Last = &last
-		} else if !all[i].Charged {
+		} else if all[i].lossKnown() {
 			rates = append(rates, all[i].rate())
 		}
 		j.WokenBy, j.Busy = nil, nil

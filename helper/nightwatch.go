@@ -2,13 +2,38 @@ package main
 
 import (
 	"math"
+	"os"
 	"sort"
+	"sync/atomic"
+	"time"
 )
 
 // The night report's side towards the rest of the helper (night.go does the counting).
 
+// Go reads the time zone once per run. The phone travels, so it is read again
+// with each edge.
+var zone atomic.Pointer[time.Location]
+
+func refreshZone() {
+	b, err := os.ReadFile("/etc/localtime")
+	if err != nil {
+		return
+	}
+	if l, err := time.LoadLocationFromTZData("Local", b); err == nil {
+		zone.Store(l)
+	}
+}
+
+func localTime(at int64) time.Time {
+	if l := zone.Load(); l != nil {
+		return time.Unix(at, 0).In(l)
+	}
+	return time.Unix(at, 0)
+}
+
 func readEdge(at int64) edge {
-	e := edge{at: at, marks: readSleepMarks()}
+	refreshZone()
+	e := edge{at: at, pct: -1, marks: readSleepMarks()}
 	if v, ok := readInt64(batDir + "/capacity"); ok {
 		e.pct = int(v)
 	}
