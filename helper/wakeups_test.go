@@ -79,3 +79,14 @@ func TestSleepMarksSince(t *testing.T) {
 		t.Fatal("no first reading must not give numbers")
 	}
 }
+
+func TestWokenByNamesAFewUnknown(t *testing.T) {
+	src := map[string]int64{"src1": 9, "src2": 8, "src3": 7, "src4": 6, "src5": 5}
+	if r := wokenBy(src); len(r) != 1 || r[0].Raw != "src1, src2, src3, src4, src5" {
+		t.Fatalf("five: %+v", r)
+	}
+	src["src6"], src["src7"] = 4, 3
+	if r := wokenBy(src); len(r) != 1 || r[0].Raw != "src1, src2, src3, src4, src5 and 2 more" {
+		t.Fatalf("seven: %+v", r)
+	}
+}

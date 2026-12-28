@@ -19,6 +19,8 @@ import (
 const (
 	wakeupDir  = "/sys/class/wakeup"
 	suspendDir = "/sys/power/suspend_stats"
+
+	wokenNames = 5 // unknown sources worth naming
 )
 
 // sleepMarks is one reading of the counters. They only grow until a reboot.
@@ -183,7 +185,11 @@ func wokenBy(sources map[string]int64) []wokenRow {
 			a, b := sources[unknown[i]], sources[unknown[j]]
 			return a > b || a == b && unknown[i] < unknown[j]
 		})
-		rows = append(rows, wokenRow{Pct: round1(float64(other) / float64(total) * 100), Raw: strings.Join(unknown, ", ")})
+		raw := strings.Join(unknown[:min(len(unknown), wokenNames)], ", ")
+		if more := len(unknown) - wokenNames; more > 0 {
+			raw += " and " + strconv.Itoa(more) + " more"
+		}
+		rows = append(rows, wokenRow{Pct: round1(float64(other) / float64(total) * 100), Raw: raw})
 	}
 	return rows
 }
