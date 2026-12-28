@@ -51,10 +51,20 @@ type dataTracker struct {
 	minutes int // of this day in this run
 	dirty   bool
 	waiting int64 // bytes on interfaces nobody has explained
+	waits   map[counterKey]dataWait
+}
+
+// dataWait keeps the screen state of bytes that are not booked yet.
+type dataWait struct{ seen, off int64 }
+
+// take marks a counter as booked up to n.
+func (t *dataTracker) take(k counterKey, n int64) {
+	t.last[k] = n
+	delete(t.waits, k)
 }
 
 func newDataTracker(dir string) *dataTracker {
-	t := &dataTracker{dir: dir, last: map[counterKey]int64{}}
+	t := &dataTracker{dir: dir, last: map[counterKey]int64{}, waits: map[counterKey]dataWait{}}
 	_ = readJSONFile(filepath.Join(dir, dataTodayFile), &t.today)
 	_ = readJSONFile(filepath.Join(dir, dataHistFile), &t.hist)
 	t.hist = withoutDay(t.hist, t.today.Day) // a crash while the day was closed
@@ -140,7 +150,8 @@ func monthBefore(day string) string {
 
 // book adds what was counted since the last call. who names the app of a user
 // id and link the kind of an interface; off is whether the screen was off in
-// that time. It returns the bytes booked now by Android app.
+// that time. It returns the bytes booked now by Android app that moved with
+// the screen off.
 func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uint32) string, link func(uint32) string, off bool) map[string]int64 {
 	if t.today.Day != "" && t.today.Day != day {
 		t.settle(counts, who, link)
@@ -153,6 +164,12 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 		if d <= 0 {
 			continue
 		}
+		w := t.waits[k]
+		if off {
+			w.off += n - max(w.seen, t.last[k])
+		}
+		w.seen = n
+		t.waits[k] = w
 		id := who(k.uid)
 		if id == "" && link(k.ifindex) != linkGone {
 			continue
@@ -164,10 +181,10 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 		case linkMobile:
 			u[1] = d
 		case linkSkip:
-			t.last[k] = n
+			t.take(k, n)
 			continue
 		case linkGone:
-			t.last[k] = n
+			t.take(k, n)
 			t.today.Out += d
 			t.dirty = true
 			continue
@@ -175,10 +192,8 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 			t.waiting += d
 			continue
 		}
-		t.last[k] = n
-		if off {
-			u[2] = d
-		}
+		t.take(k, n)
+		u[2] = w.off
 		if t.today.Use == nil {
 			t.today.Use = map[string]dataUse{}
 		}
@@ -186,8 +201,8 @@ func (t *dataTracker) book(day string, counts map[counterKey]int64, who func(uin
 		sum.add(u)
 		t.today.Use[id] = sum
 		t.dirty = true
-		if id != idDataRest {
-			booked[id] += d
+		if id != idDataRest && w.off > 0 {
+			booked[id] += w.off
 		}
 	}
 	return booked
@@ -203,7 +218,7 @@ type dataApp struct {
 func (t *dataTracker) settle(counts map[counterKey]int64, who func(uint32) string, link func(uint32) string) {
 	for k, n := range counts {
 		if d := n - t.last[k]; d > 0 && (link(k.ifindex) == "" || who(k.uid) == "" && link(k.ifindex) != linkSkip) {
-			t.last[k] = n
+			t.take(k, n)
 			t.today.Out += d
 			t.dirty = true
 		}
@@ -372,5 +387,6 @@ func (t *dataTracker) left(day string) (today, month int64) {
 func (t *dataTracker) forget(keys []counterKey) {
 	for _, k := range keys {
 		delete(t.last, k)
+		delete(t.waits, k)
 	}
 }

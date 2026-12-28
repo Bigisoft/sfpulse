@@ -262,3 +262,34 @@ func TestDataTunnelOverMidnight(t *testing.T) {
 		t.Fatalf("after a restart: today %d, month %d", day, month)
 	}
 }
+
+// Bytes that waited keep the screen state of the time they were counted in.
+func TestDataWaitingKeepsTheScreenState(t *testing.T) {
+	d := newDataTest(t)
+	k := counterKey{510001, 9}
+	d.counts[k] = 100
+	d.read("2026-03-10", true)
+	d.counts[k] = 130
+	d.read("2026-03-10", false)
+	d.read("2026-03-10", true) // nothing new
+	d.kinds[9] = linkMobile
+	d.counts[k] = 135
+	if got := d.read("2026-03-10", true); got["a:org.chat"] != 105 {
+		t.Fatalf("booked with the screen off: %v", got)
+	}
+	d.want("a:org.chat", dataUse{0, 135, 105}, dataUse{0, 135, 105})
+	d.counts[k] = 140
+	d.read("2026-03-10", false)
+	d.want("a:org.chat", dataUse{0, 140, 105}, dataUse{0, 140, 105})
+
+	// what was left out at the end of a day is not counted again
+	d = newDataTest(t)
+	d.counts[k] = 100
+	d.read("2026-03-09", true)
+	d.counts[k] = 110
+	d.read("2026-03-10", false)
+	d.kinds[9] = linkMobile
+	d.counts[k] = 120
+	d.read("2026-03-10", false)
+	d.want("a:org.chat", dataUse{0, 10, 0}, dataUse{0, 10, 0})
+}
