@@ -13,11 +13,11 @@ Page {
     readonly property var h: app.health
 
     Timer {
-        interval: 10000
+        interval: 30000
         repeat: true
         triggeredOnStart: true
         running: root.status === PageStatus.Active && Qt.application.active
-        onTriggered: app.refreshBattery()
+        onTriggered: app.refreshDrain()
     }
 
     SilicaFlickable {

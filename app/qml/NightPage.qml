@@ -79,7 +79,7 @@ Page {
                 value: page.n ? (page.n.blocked === 1 ? qsTr("once") : qsTr("%1 times").arg(page.n.blocked)) : ""
             }
             DetailItem {
-                visible: !!page.n
+                visible: !!page.n && (page.r.support || page.n.android)
                 label: qsTr("Android support")
                 value: page.n && page.n.android ? qsTr("Running") : qsTr("Not running")
             }

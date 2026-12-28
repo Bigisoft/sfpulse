@@ -411,6 +411,9 @@ func bootUnits() []bootUnit {
 	}...)
 }
 
+// androidSupport tells whether Android App Support is installed.
+func androidSupport() bool { return unitFileExists("system", "appsupport@"+userName+".service") }
+
 func unitFileExists(scope, unit string) bool {
 	dirs := []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
 	if scope == "user" {

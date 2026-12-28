@@ -33,7 +33,11 @@ Page {
         repeat: true
         triggeredOnStart: true
         running: page.status === PageStatus.Active && Qt.application.active
-        onTriggered: app.refreshData()
+        onTriggered: {
+            app.refreshData()
+            if (page.appId === "standby")   // its figures are the Battery tab's
+                app.refreshDrain()
+        }
     }
     Component.onCompleted: load()
 

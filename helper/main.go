@@ -107,7 +107,11 @@ func (a api) History() (string, *dbus.Error) {
 
 // Night is the report of the last night and the nights before (night.go).
 func (a api) Night() (string, *dbus.Error) {
-	return a.guard("Night", func() string { return toJSON(a.h.night.reply(time.Now().Unix())) })
+	return a.guard("Night", func() string {
+		r := a.h.night.reply(time.Now().Unix())
+		r.Support = androidSupport()
+		return toJSON(r)
+	})
 }
 
 // DataUse is the data per app, today and this month (datawatch.go).
@@ -188,11 +192,11 @@ func (a api) SetDrainWarnings(on bool) (string, *dbus.Error) {
 
 // SleepReminders is the switch for the reminders of sleeping apps (reminder.go).
 func (a api) SleepReminders() (string, *dbus.Error) {
-	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on()} })
+	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on(), Absent: !androidSupport()} })
 }
 
 func (a api) SetSleepReminders(on bool) (string, *dbus.Error) {
-	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on)} })
+	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on), Absent: !androidSupport()} })
 }
 
 // unlocked is guard without the helper lock, for parts that have their own.
@@ -265,6 +269,8 @@ func (a api) ServiceAction(id, action string) (string, *dbus.Error) {
 type setReply struct {
 	OK bool `json:"ok"`
 	On bool `json:"on"`
+	// of no use on this phone
+	Absent bool `json:"absent,omitempty"`
 }
 
 func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {

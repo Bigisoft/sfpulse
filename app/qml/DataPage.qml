@@ -102,7 +102,11 @@ Page {
         }
 
         ViewPlaceholder {
-            enabled: !!page.d && page.rows.length === 0
+            enabled: app.helperChecked && !app.helperUp
+            text: qsTr("Pulse service is not running")
+        }
+        ViewPlaceholder {
+            enabled: app.helperUp && !!page.d && page.rows.length === 0
             text: page.d && !page.d.available ? qsTr("Not available") : qsTr("Nothing yet")
             hintText: page.d && !page.d.available ? qsTr("This phone does not let Pulse count data")
                                                   : qsTr("Pulse counts while it runs")

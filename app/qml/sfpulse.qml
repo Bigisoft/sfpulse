@@ -171,6 +171,11 @@ ApplicationWindow {
     }
 
     function refreshBattery() {
+        refreshDrain()
+        if (Qt.application.active)   // the cover does not show it
+            refreshNight()
+    }
+    function refreshDrain() {
         call("Battery", [], function (r) {
             batteryError = r.ok ? "" : (r.error || qsTr("Unknown error"))
             if (!r.ok)
@@ -180,8 +185,6 @@ ApplicationWindow {
                 syncModel(consumersModel, r.consumers, "id")
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
-        if (Qt.application.active)   // the cover does not show it
-            refreshNight()
         if (showPrev)
             refreshPrevious()
     }
@@ -489,10 +492,10 @@ ApplicationWindow {
     // a switch the service keeps (ServiceSwitch.qml); done(on) gets the state
     // now in effect, or null when the service did not answer
     function serviceSwitch(name, done) {
-        call(name, [], function (r) { done(r.ok ? r.on : null) }, function () { done(null) })
+        call(name, [], function (r) { done(r.ok ? r.on : null, r.absent) }, function () { done(null) })
     }
     function setServiceSwitch(name, on, done) {
-        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null) }, function () {
+        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null, r.absent) }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(null)
         })
