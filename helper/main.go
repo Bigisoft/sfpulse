@@ -16,10 +16,6 @@
 //     the system Settings page of an Android app uses them too. A stopped Android
 //     app is kept asleep until the user opens it again (sleep.go). Anything it reports
 //     as locked is refused here, whatever the app sends.
-//   - It follows the battery level of connected Bluetooth devices and tells
-//     the user when one connects or runs low (bluetooth.go). BluetoothNotices
-//     and SetBluetoothNotices are the switch for that, BluetoothBattery is
-//     the list for the app.
 //   - "sfpulse boot-guard" is a one-shot mode run by App Support's start
 //     hook: it keeps Android apps whose start at boot was turned off from
 //     starting (bootguard.go). The service does the same when it sees App
@@ -60,7 +56,6 @@ type helper struct {
 	sleep  *sleepMgr
 	dns    *rdns
 	hlth   *healthStore
-	bt     *btTracker
 	night  *nightTracker
 	drain  *drainWatch
 	notes  *noteBox
@@ -69,6 +64,7 @@ type helper struct {
 	remind *reminder
 	data   *dataWatch
 
+	inCall  atomic.Bool                       // a phone call is going on (callwatch.go)
 	watches map[string]func(*dbus.Conn) error // still to start; the main loop's own
 }
 
@@ -179,20 +175,6 @@ func (a api) background(name, id string, f func(pkg string) bgReply) (string, *d
 // its own small store.
 func (a api) BatteryHealth() (string, *dbus.Error) {
 	return toJSON(a.h.hlth.reply()), nil
-}
-
-// BluetoothBattery lists the Bluetooth devices with their battery level.
-func (a api) BluetoothBattery() (string, *dbus.Error) {
-	return a.unlocked("BluetoothBattery", func() interface{} { return a.h.bt.reply() })
-}
-
-// BluetoothNotices is the switch for the notices about Bluetooth devices.
-func (a api) BluetoothNotices() (string, *dbus.Error) {
-	return a.unlocked("BluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.noticesOn()} })
-}
-
-func (a api) SetBluetoothNotices(on bool) (string, *dbus.Error) {
-	return a.unlocked("SetBluetoothNotices", func() interface{} { return setReply{OK: true, On: a.h.bt.setNotices(on)} })
 }
 
 // DrainWarnings is the switch for the warnings about unusual drain (drain.go).
@@ -326,7 +308,8 @@ func (h *helper) connectSystem() error {
 	h.mu.Lock()
 	h.sys = c
 	h.mu.Unlock()
-	h.watches = map[string]func(*dbus.Conn) error{"screen": h.watchScreen, "App Support": h.watchAppSupport}
+	h.watches = map[string]func(*dbus.Conn) error{"screen": h.watchScreen, "App Support": h.watchAppSupport,
+		"call": h.watchCalls}
 	h.startWatches()
 	return nil
 }
@@ -360,7 +343,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
-	go serveNotices(c, h.bt, h.notes, h.remind)
+	go serveNotices(c, h.notes, h.remind)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -415,7 +398,6 @@ func main() {
 		bat:   newRecorder(),
 		dns:   newRDNS(),
 		hlth:  newHealthStore(),
-		bt:    newBtTracker(btFile),
 		night: newNightTracker(nightFile),
 		drain: newDrainWatch(drainFile),
 		notes: newNoteBox(),
@@ -428,7 +410,6 @@ func main() {
 	h.remind = newReminder(h.sleep)
 	h.data = newDataWatch()
 	go h.sleep.loop()
-	go watchBluetooth(h.bt)
 
 	if err := h.connectSystem(); err != nil {
 		log.Fatalf("system bus: %v", err)
@@ -484,7 +465,6 @@ func main() {
 			}
 			h.night.stop(e, h.busiest)
 			h.mu.Unlock()
-			h.bt.stop()
 			h.remind.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return

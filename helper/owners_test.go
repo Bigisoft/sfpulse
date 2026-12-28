@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -52,66 +51,35 @@ func TestOwners(t *testing.T) {
 	}
 }
 
-// Each signal comes first from others, which must change nothing, and then
-// from its true source.
-func TestBtSignalSenders(t *testing.T) {
-	b := newBtTest(t)
-	o := owners{bluezName: trueSender, mceName: ":1.6"}
-	looks, asked, calling := 0, 0, false
-	src := btSource{
-		calling:  func() bool { asked++; return calling },
-		snapshot: func() { looks++ },
-		unpaired: func(dbus.ObjectPath) bool { asked++; return true },
+func TestCallSignal(t *testing.T) {
+	o := owners{mceName: trueSender}
+	asked, calling := 0, true
+	ask := func() bool { asked++; return calling }
+	call := func(sender string, body ...interface{}) (on, ok bool) {
+		return callSignal(o, &dbus.Signal{Sender: sender, Path: "/com/nokia/mce/signal",
+			Name: mceSignal + ".sig_call_state_ind", Body: body}, ask)
 	}
-	state := func() string {
-		connected := b.devs[padPath] != nil && b.devs[padPath].connected
-		return fmt.Sprint(toJSON(b.reply()), b.u.keeps(), b.call.Load(), len(b.devs), connected, len(b.st.Devices), looks, asked, o)
-	}
-	send := func(sender, path, name string, body ...interface{}) {
-		t.Helper()
-		before := state()
-		for _, other := range []string{otherSender, "", busItself, bluezName, mceName, trueSender, ":1.6"} {
-			if other != sender {
-				btSignal(b.btTracker, o, &dbus.Signal{Sender: other, Path: dbus.ObjectPath(path), Name: name, Body: body}, src)
-			}
-		}
-		if after := state(); after != before {
-			t.Errorf("%s from somebody else:\n%s\n%s", name, before, after)
-		}
-		btSignal(b.btTracker, o, &dbus.Signal{Sender: sender, Path: dbus.ObjectPath(path), Name: name, Body: body}, src)
-		if after := state(); after == before {
-			t.Errorf("%s from its source changes nothing", name)
+	for _, s := range []string{otherSender, "", busItself, mceName} {
+		if _, ok := call(s, "ringing", "normal"); ok {
+			t.Errorf("%q makes a call", s)
 		}
 	}
-	type props = map[string]dbus.Variant
-	objects := "org.freedesktop.DBus.ObjectManager."
-	changed := "org.freedesktop.DBus.Properties.PropertiesChanged"
-	send(trueSender, "/", objects+"InterfacesAdded", dbus.ObjectPath(padPath), map[string]props{bluezDevice: {
-		"Address": v(padAddr), "Alias": v("Pad"), "Paired": v(true), "Connected": v(false)}})
-	send(trueSender, padPath, changed, bluezDevice, props{"Connected": v(true)}, []string{})
-	send(trueSender, "/", objects+"InterfacesAdded", dbus.ObjectPath(padPath), map[string]props{bluezLevel: {"Percentage": v(byte(90))}})
-	send(trueSender, padPath, changed, bluezLevel, props{"Percentage": v(byte(10))}, []string{})
-	if b.u.keeps() == "" {
-		t.Error("no low battery notice")
+	if _, ok := callSignal(o, ownerSignal(otherSender, mceName, trueSender, otherSender), ask); ok || asked != 0 {
+		t.Error("a made up mce")
 	}
-	send(":1.6", "/com/nokia/mce/signal", mceSignal+".sig_call_state_ind", "ringing", "normal")
-	send(":1.6", "/com/nokia/mce/signal", mceSignal+".sig_call_state_ind", "none", "normal")
-	send(trueSender, "/", objects+"InterfacesRemoved", dbus.ObjectPath(padPath), []string{bluezLevel})
-	send(trueSender, "/", objects+"InterfacesRemoved", dbus.ObjectPath(padPath), []string{bluezDevice})
-
-	// a new BlueZ is read anew, a new mce is asked about calls
-	send(busItself, "/", busItself+".NameOwnerChanged", bluezName, trueSender, ":1.7")
-	if looks != 1 {
-		t.Errorf("%d looks", looks)
+	for state, want := range map[string]bool{"ringing": true, "active": true, "none": false} {
+		if on, ok := call(trueSender, state, "normal"); !ok || on != want {
+			t.Errorf("%s: %v %v", state, on, ok)
+		}
 	}
-	calling = true
-	send(busItself, "/", busItself+".NameOwnerChanged", mceName, ":1.6", ":1.8")
-	if !b.call.Load() {
-		t.Error("the call the new mce knows of is missed")
+	if _, ok := call(trueSender); ok {
+		t.Error("no state in it")
 	}
-	send(busItself, "/", busItself+".NameOwnerChanged", mceName, ":1.8", "")
-	if b.call.Load() {
+	if on, ok := callSignal(o, ownerSignal(busItself, mceName, trueSender, ""), ask); on || !ok || asked != 0 {
 		t.Error("a call without mce")
+	}
+	if on, ok := callSignal(o, ownerSignal(busItself, mceName, "", ":1.7"), ask); !on || !ok || asked != 1 {
+		t.Error("the call the new mce knows of is missed")
 	}
 }
 

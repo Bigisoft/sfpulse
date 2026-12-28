@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -150,5 +151,20 @@ func TestNotesPatientAfterAFailure(t *testing.T) {
 	b.setBusy(false)
 	if len(u.notes) != 1 {
 		t.Fatal("lost")
+	}
+}
+
+func TestCleanName(t *testing.T) {
+	for in, want := range map[string]string{
+		"Pad":                         "Pad",
+		" a\nb\x00 ":                  "ab",
+		"<b>x</b>":                    "\u2039b>x\u2039/b>",
+		"":                            "Unnamed app",
+		"\u202e\n":                    "Unnamed app",
+		strings.Repeat("\u00e9", 100): strings.Repeat("\u00e9", 59) + "\u2026",
+	} {
+		if got := cleanName(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }

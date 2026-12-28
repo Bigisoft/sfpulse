@@ -221,7 +221,7 @@ func (h *helper) remindSleeping(now int64) {
 		names[e.Pkg] = cleanName(h.procs.ix.androidMeta(e.Pkg).Name)
 	}
 	// the home screen may take its time
-	go h.remind.update(now, h.bat.screen.on && !h.bt.calling(), names)
+	go h.remind.update(now, h.bat.screen.on && !h.inCall.Load(), names)
 }
 
 // ---------- StopApp ----------

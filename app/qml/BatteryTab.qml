@@ -24,17 +24,9 @@ TabItem {
             out.push(qsTr("full in %1").arg(app.duration(c.timeToFull)))
         return out.join(", ")
     }
-    // the connected Bluetooth device with the lowest level
-    readonly property var weakest: {
-        var w = null, d = app.btDevices
-        for (var i = 0; i < d.length; i++)
-            if (d[i].connected && d[i].low >= 0 && (!w || d[i].low < w.low))
-                w = d[i]
-        return w
-    }
     // everything of the first screen is there: the parts come one by one, and
     // rows must not push the list down under a finger
-    readonly property bool settled: !app.helperUp || app.nightKnown && app.btKnown
+    readonly property bool settled: !app.helperUp || app.nightKnown
                                     && (!!app.battery || app.batteryError.length > 0)
     signal replay()
 
@@ -55,11 +47,6 @@ TabItem {
             MenuItem { text: qsTr("About the estimate"); onClicked: app.showEstimateInfo() }
             MenuItem { text: qsTr("History"); onClicked: app.openHistory() }
             MenuItem { text: qsTr("Sleeping apps"); onClicked: app.openSleeping() }
-            MenuItem {   // while none is connected there is no row for them
-                visible: !root.weakest && app.btDevices.length > 0
-                text: qsTr("Bluetooth devices")
-                onClicked: app.openBluetooth()
-            }
             MenuItem {
                 text: root.prev ? qsTr("Show the current period") : qsTr("Show the previous period")
                 onClicked: { app.showPrev = !app.showPrev; root.replay() }
@@ -186,13 +173,6 @@ TabItem {
                     label: qsTr("Drain and health")
                     value: root.chargeText.length > 0 ? root.chargeText : root.b ? app.rateText(root.b.offRate) : ""
                     onClicked: app.openDrain()
-                }
-                SummaryRow {
-                    visible: !root.prev && !!root.weakest
-                    label: qsTr("Bluetooth")
-                    whose: root.weakest ? app.plain(root.weakest.name) : ""
-                    value: root.weakest ? root.weakest.low + "%" : ""
-                    onClicked: app.openBluetooth()
                 }
             }
 

@@ -35,9 +35,7 @@ ApplicationWindow {
     property var prevBattery: null       // last PreviousBattery() reply
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
-    property var btDevices: []           // Bluetooth devices with a battery level, last BluetoothBattery() reply
-    property bool btKnown: false         // the service has answered, or failed to
-    property bool nightKnown: false
+    property bool nightKnown: false      // the service has answered, or failed to
     property var dataUse: null           // last good DataUse() reply
     property var night: null             // last good Night() reply
     property var appsInfo: null          // last Apps() reply without the list
@@ -192,11 +190,8 @@ ApplicationWindow {
                 syncModel(consumersModel, r.consumers, "id")
         })
         call("BatteryHealth", [], function (r) { if (r.ok) health = r })
-        if (Qt.application.active) {   // the cover does not show them
-            call("BluetoothBattery", [], function (r) { btDevices = r.ok ? r.devices : []; btKnown = true },
-                 function () { btDevices = []; btKnown = true })
+        if (Qt.application.active)   // the cover does not show it
             refreshNight()
-        }
         if (showPrev)
             refreshPrevious()
     }
@@ -261,9 +256,6 @@ ApplicationWindow {
     }
     function openDrain() {
         pageStack.push(Qt.resolvedUrl("DrainPage.qml"))
-    }
-    function openBluetooth() {
-        pageStack.push(Qt.resolvedUrl("BluetoothPage.qml"))
     }
     function openNight() {
         pageStack.push(Qt.resolvedUrl("NightPage.qml"))

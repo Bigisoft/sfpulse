@@ -37,8 +37,8 @@ install -D -m 755 %{_sourcedir}/sfpulse-boot-guard.sh \
     %{buildroot}/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 # puts Background use on the system Settings page of an Android app
 install -D -m 755 %{_sourcedir}/sfpulse-settings-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-settings-page
-# puts the battery level into the system's lists of Bluetooth devices
-install -D -m 755 %{_sourcedir}/sfpulse-bluetooth-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-bluetooth-page
+# takes out what test builds of 1.8.0 put into the lists of Bluetooth devices
+install -D -m 755 %{_sourcedir}/sfpulse-old-block.sh %{buildroot}/usr/libexec/%{name}/sfpulse-old-block
 install -D -m 644 %{_sourcedir}/sfpulse-page-block.sh %{buildroot}/usr/libexec/%{name}/sfpulse-page-block.sh
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
@@ -86,16 +86,17 @@ fi
 # Background use on the Settings page of an Android app: after our own install
 # or update, and after every package that brings files under the Settings pages
 # (an update of that page puts the original back). A page that does not fit is
-# left alone. Nothing is restarted. The same for the battery level in the lists
-# of Bluetooth devices, which are Settings pages or the Sailfish.Bluetooth
-# component.
+# left alone. Nothing is restarted.
+# What test builds of 1.8.0 kept about Bluetooth devices goes: their block in the
+# system's lists and the saved levels. Here and not in post, because the old
+# service still saves when it is stopped after that.
 %posttrans
 /usr/libexec/%{name}/sfpulse-settings-page apply >/dev/null 2>&1 || :
-/usr/libexec/%{name}/sfpulse-bluetooth-page apply >/dev/null 2>&1 || :
+/usr/libexec/%{name}/sfpulse-old-block >/dev/null 2>&1 || :
+rm -f /var/lib/sfpulse/bluetooth.json /var/lib/sfpulse/bluetooth.json.tmp || :
 
-%transfiletriggerin -- /usr/share/jolla-settings/pages /usr/lib64/qt5/qml/Sailfish/Bluetooth /usr/lib/qt5/qml/Sailfish/Bluetooth
+%transfiletriggerin -- /usr/share/jolla-settings/pages
 /usr/libexec/%{name}/sfpulse-settings-page apply </dev/null >/dev/null 2>&1 || :
-/usr/libexec/%{name}/sfpulse-bluetooth-page apply </dev/null >/dev/null 2>&1 || :
 
 %preun
 # taken out on every change of version, not only on removal: a version that
@@ -104,8 +105,8 @@ fi
 if [ -x /usr/libexec/%{name}/sfpulse-settings-page ]; then
     /usr/libexec/%{name}/sfpulse-settings-page restore >/dev/null 2>&1 || :
 fi
-if [ -x /usr/libexec/%{name}/sfpulse-bluetooth-page ]; then
-    /usr/libexec/%{name}/sfpulse-bluetooth-page restore >/dev/null 2>&1 || :
+if [ -x /usr/libexec/%{name}/sfpulse-old-block ]; then
+    /usr/libexec/%{name}/sfpulse-old-block >/dev/null 2>&1 || :
 fi
 if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
@@ -139,7 +140,7 @@ fi
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
 /usr/libexec/%{name}/sfpulse-settings-page
-/usr/libexec/%{name}/sfpulse-bluetooth-page
+/usr/libexec/%{name}/sfpulse-old-block
 /usr/libexec/%{name}/sfpulse-page-block.sh
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer

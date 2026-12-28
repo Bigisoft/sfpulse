@@ -5,19 +5,23 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf16"
 )
 
 // Notices that are said once and then belong to the user: the drain warning
-// and the like. Unlike the Bluetooth ones they are never changed or taken
+// and the like. Unlike the reminder (reminder.go) they are never changed or taken
 // back. A note waits while there is no session or the home screen does not
 // answer.
 
 const (
 	noteKeep  = 12 * 3600 // seconds a note may wait
 	noteTries = 5
+
+	nameMaxLen = 60 // of an app's name in a notice, in characters
 )
 
 // appBusName is the Pulse app itself on the session bus; a call to it starts
@@ -159,4 +163,26 @@ func qvariantString(s string) string {
 		b = binary.BigEndian.AppendUint16(b, c)
 	}
 	return base64.StdEncoding.EncodeToString(b)
+}
+
+// cleanName makes an app's own name safe to show in a notice: one line, not
+// endless, and without "<" it cannot become rich text.
+func cleanName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '<' {
+			return '\u2039'
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > nameMaxLen {
+		r = append(r[:nameMaxLen-1], '\u2026')
+	}
+	if len(r) == 0 {
+		return "Unnamed app"
+	}
+	return string(r)
 }

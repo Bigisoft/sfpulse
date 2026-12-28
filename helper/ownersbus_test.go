@@ -117,6 +117,63 @@ func TestFollowScreen(t *testing.T) {
 	}
 }
 
+type fakeCalls struct{ state atomic.Value }
+
+func (m *fakeCalls) State() (string, string, *dbus.Error) {
+	return m.state.Load().(string), "normal", nil
+}
+
+// The whole way of the call state, with a mce that starts late and restarts
+// during a call.
+func TestFollowCalls(t *testing.T) {
+	join := testBus(t)
+	us, other := join(), join()
+	got := make(chan bool, 16)
+	want := func(what string, on bool) {
+		t.Helper()
+		select {
+		case v := <-got:
+			if v != on {
+				t.Fatalf("%s: a call is %v", what, v)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: nothing", what)
+		}
+	}
+	start := func(state string) *dbus.Conn {
+		c, m := join(), &fakeCalls{}
+		m.state.Store(state)
+		if err := c.ExportMethodTable(map[string]interface{}{"get_call_state": m.State},
+			"/com/nokia/mce/request", "com.nokia.mce.request"); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := c.RequestName(mceName, dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+			t.Fatal(r, err)
+		}
+		return c
+	}
+	tell := func(c *dbus.Conn, state string) {
+		if err := c.Emit("/com/nokia/mce/signal", mceSignal+".sig_call_state_ind", state, "normal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := followCalls(us, func(on bool) { got <- on }); err != nil {
+		t.Fatal(err)
+	}
+	want("without mce", false)
+	first := start("none")
+	want("mce came up", false)
+	tell(other, "ringing")
+	tell(first, "active")
+	want("a call", true)
+	first.Close()
+	want("mce is gone", false)
+	second := start("active")
+	want("the new mce knows of the call", true)
+	tell(second, "none")
+	want("the call is over", false)
+}
+
 // On a real bus: a signal sent straight to a connection arrives although no
 // match asks for it, and only the sender tells it from a true one.
 func TestOwnersOnBus(t *testing.T) {

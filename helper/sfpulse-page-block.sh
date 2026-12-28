@@ -1,5 +1,5 @@
-# sfpulse-page-block.sh: what the scripts that put one marked block into a
-# system QML file have in common (sfpulse-settings-page, sfpulse-bluetooth-page).
+# sfpulse-page-block.sh: what the scripts for a marked block in a system QML
+# file have in common (sfpulse-settings-page, sfpulse-old-block).
 # Read in with "."; the script sets BEGIN and END, its first and last line of
 # the block, before. BusyBox tools only.
 W=

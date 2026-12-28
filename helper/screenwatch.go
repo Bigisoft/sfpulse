@@ -7,6 +7,12 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
+// mce tells about the screen and about calls (callwatch.go).
+const (
+	mceName   = "com.nokia.mce"
+	mceSignal = "com.nokia.mce.signal"
+)
+
 // watchScreen follows mce's display state; "dimmed" counts as on.
 func (h *helper) watchScreen(c *dbus.Conn) error {
 	return followScreen(c, busWait, func(on bool) {

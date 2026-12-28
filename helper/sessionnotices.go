@@ -17,14 +17,12 @@ import (
 const (
 	notifyName  = "org.freedesktop.Notifications"
 	notifyPath  = "/org/freedesktop/Notifications"
-	notifyOwner = "sfpulse-bluetooth" // marks the Bluetooth notices, to find them again
-	noteOwner   = "sfpulse-notes"     // and the ones that stay as they are (notes.go)
+	noteOwner   = "sfpulse-notes"     // marks the notices that stay as they are (notes.go)
+	oldOwner    = "sfpulse-bluetooth" // and the ones of test builds of 1.8.0, only taken away
 	noteKeyHint = "x-sfpulse-note"
-	btIcon      = "icon-m-bluetooth"
 )
 
 const (
-	bannerLife  = 15 * time.Second // longer than a banner is on the screen
 	noticeRetry = 10 * time.Second // first wait after a failed call, doubled each time
 	noticeRest  = 10 * time.Minute // and the longest
 )
@@ -42,10 +40,6 @@ func (s *sessionNotices) call(method string, args ...interface{}) *dbus.Call {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return s.c.Object(notifyName, notifyPath).CallWithContext(ctx, notifyName+"."+method, 0, args...)
-}
-
-func (s *sessionNotices) notify(id uint32, summary, body string, hints map[string]dbus.Variant) (uint32, error) {
-	return s.send(notifyOwner, btIcon, id, summary, body, []string{}, hints)
 }
 
 func (s *sessionNotices) send(owner, icon string, id uint32, summary, body string, actions []string, hints map[string]dbus.Variant) (uint32, error) {
@@ -119,33 +113,9 @@ func (n note) wire() (actions []string, hints map[string]dbus.Variant) {
 	return
 }
 
-// banner has no summary and body of its own, only a preview, and is
-// transient: the events view never lists it. The home screen only forgets a
-// banner that was on the screen, so one that came while the phone was locked
-// is closed here.
-func (s *sessionNotices) banner(text string) error {
-	id, err := s.notify(0, "", "", map[string]dbus.Variant{
-		"transient":              dbus.MakeVariant(true),
-		"x-nemo-preview-summary": dbus.MakeVariant(text),
-		"x-nemo-preview-body":    dbus.MakeVariant(""),
-	})
-	if err == nil {
-		time.AfterFunc(bannerLife, func() { _ = s.call("CloseNotification", id).Err })
-	}
-	return err
-}
-
-func (s *sessionNotices) notice(id uint32, summary, body string, popup bool) (uint32, error) {
-	hints := map[string]dbus.Variant{}
-	if !popup {
-		quiet(hints)
-	}
-	return s.notify(id, summary, body, hints)
-}
-
 func (s *sessionNotices) closeNotice(id uint32) {
 	if err := s.call("CloseNotification", id).Err; err != nil {
-		log.Printf("bluetooth: closing a notice: %v", err)
+		log.Printf("notices: closing one: %v", err)
 	}
 }
 
@@ -164,7 +134,7 @@ type listedNotice struct {
 // clear takes away what an earlier run left behind, after a crash for example.
 // It returns what the reminder had there.
 func (s *sessionNotices) clear() (reminders []string, err error) {
-	for _, owner := range []string{notifyOwner, remindOwner} {
+	for _, owner := range []string{oldOwner, remindOwner} {
 		var list []listedNotice
 		if err := s.call("GetNotifications", owner).Store(&list); err != nil {
 			return nil, err
@@ -191,21 +161,20 @@ func ownNotices(list []listedNotice, owner string) []uint32 {
 	return ids
 }
 
-// serveNotices gives the tracker, the notes and the reminder a way to the user for as long as this
+// serveNotices gives the notes and the reminder a way to the user for as long as this
 // session bus connection lives and the home screen runs. When a call fails,
 // also by a home screen too busy to answer, nobody knows what the user sees:
 // then our notices are cleared and shown anew a little later.
-func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) {
+func serveNotices(c *dbus.Conn, notes *noteBox, remind *reminder) {
 	s := newSessionNotices(c)
 	drop := func() {
-		t.dropNotifier(s)
 		notes.dropPoster(s)
 		remind.dropScreen(s)
 	}
 	defer drop()
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("bluetooth: notices: panic: %v", r)
+			log.Printf("notices: panic: %v", r)
 		}
 	}()
 	ch := make(chan *dbus.Signal, 32)
@@ -218,7 +187,7 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 			dbus.WithMatchMember("NotificationClosed"))
 	}
 	if err != nil {
-		log.Printf("bluetooth: notices: %v (joining the session bus again)", err)
+		log.Printf("notices: %v (joining the session bus again)", err)
 		c.Close()
 		return
 	}
@@ -252,12 +221,11 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 		}
 		left, err := s.clear()
 		if err != nil {
-			log.Printf("bluetooth: the home screen does not answer: %v (trying again)", err)
+			log.Printf("notices: the home screen does not answer: %v (trying again)", err)
 			again()
 			return
 		}
 		settle()
-		t.setNotifier(s)
 		notes.setPoster(s)
 		remind.setScreen(s, left)
 	}
@@ -276,7 +244,6 @@ func serveNotices(c *dbus.Conn, t *btTracker, notes *noteBox, remind *reminder) 
 			}
 			id, closed, restarted := noticeSignal(o, sig)
 			if closed {
-				t.dismissed(id)
 				remind.dismissed(id)
 			}
 			if restarted {

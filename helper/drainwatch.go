@@ -5,7 +5,7 @@ package main
 // watchDrain takes in one interval on battery. dropped is how many % the
 // battery's own level went down in it. Called with the helper lock held.
 func (h *helper) watchDrain(now int64, dt, screenSecs, mah float64, dropped int, b batReading, ticks map[string]float64) {
-	m := drainMinute{now: now, dt: dt, screen: screenSecs, call: h.bt.calling(), cpu: map[string]float64{},
+	m := drainMinute{now: now, dt: dt, screen: screenSecs, call: h.inCall.Load(), cpu: map[string]float64{},
 		gauge: float64(max(dropped, 0))}
 	if b.fullUAh > 0 {
 		m.lost = mah / (float64(b.fullUAh) / 1000) * 100
@@ -35,7 +35,7 @@ func (h *helper) watchDrain(now int64, dt, screenSecs, mah float64, dropped int,
 // showFound hands the warnings on, after the note box knows whether the phone
 // is in use. The helper lock is held; the home screen may take its time.
 func (h *helper) showFound(b batReading) {
-	busy := h.bat.screen.on || onCharger(b.status, b.online) || h.bt.calling()
+	busy := h.bat.screen.on || onCharger(b.status, b.online) || h.inCall.Load()
 	found := h.found
 	h.found = nil
 	go func() {

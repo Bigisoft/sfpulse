@@ -8,7 +8,7 @@ Page {
 
     property var updateChecks    // the ConfigurationValue of the main window
 
-    onStatusChanged: if (status === PageStatus.Activating) { bluetooth.load(); drain.load(); asleep.load() }
+    onStatusChanged: if (status === PageStatus.Activating) { drain.load(); asleep.load() }
 
     SilicaFlickable {
         anchors.fill: parent
@@ -20,12 +20,6 @@ Page {
 
             PageHeader { title: qsTr("Settings") }
 
-            ServiceSwitch {
-                id: bluetooth
-                name: "BluetoothNotices"
-                text: qsTr("Bluetooth battery notices")
-                description: qsTr("When a device connects, and at 20% and 10%.")
-            }
             ServiceSwitch {
                 id: drain
                 name: "DrainWarnings"
