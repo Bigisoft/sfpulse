@@ -145,10 +145,9 @@ func TestClearNotices(t *testing.T) {
 	if err != nil || len(reminders) != 1 {
 		t.Fatal(reminders, err)
 	}
-	close(h.closed)
 	got := map[uint32]bool{}
-	for id := range h.closed {
-		got[id] = true
+	for len(h.closed) > 0 { // each was answered, so all are in it
+		got[<-h.closed] = true
 	}
 	if len(got) != 2 || !got[1] || !got[2] {
 		t.Errorf("closed: %v", got)
