@@ -128,16 +128,6 @@ ApplicationWindow {
         var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60)
         return h > 0 ? qsTr("%1 h %2 min").arg(h).arg(m) : qsTr("%1 min").arg(m)
     }
-    // how long ago, in one unit
-    function ago(s) {
-        var m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24)
-        return m < 1 ? qsTr("just now")
-             : h < 1 ? qsTr("%1 min ago").arg(m)
-             : h === 1 ? qsTr("1 hour ago")
-             : d < 1 ? qsTr("%1 hours ago").arg(h)
-             : d === 1 ? qsTr("1 day ago")
-             : qsTr("%1 days ago").arg(d)
-    }
     // for Silica items that have no textFormat (switches, page headers,
     // notices): without a "<" an app's name cannot become rich text
     function plain(s) {

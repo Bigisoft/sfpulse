@@ -117,6 +117,44 @@ func TestFollowScreen(t *testing.T) {
 	}
 }
 
+// homeScreen has one notice for each owner it is asked about.
+type homeScreen struct{ closed chan uint32 }
+
+func (h homeScreen) List(owner string) ([]listedNotice, *dbus.Error) {
+	id := map[string]uint32{"sfpulse-bluetooth": 1, remindOwner: 2, noteOwner: 3}[owner]
+	return []listedNotice{{App: "Pulse", ID: id, Summary: "x", Actions: []string{},
+		Hints: map[string]dbus.Variant{"x-nemo-owner": v(owner)}}}, nil
+}
+
+func (h homeScreen) Close(id uint32) *dbus.Error { h.closed <- id; return nil }
+
+// A low battery notice of a test build of 1.8.0 that crashed goes too; what
+// was said once (notes.go) stays.
+func TestClearNotices(t *testing.T) {
+	join := testBus(t)
+	us, screen := join(), join()
+	h := homeScreen{closed: make(chan uint32, 8)}
+	if err := screen.ExportMethodTable(map[string]interface{}{"GetNotifications": h.List, "CloseNotification": h.Close},
+		notifyPath, notifyName); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := screen.RequestName(notifyName, dbus.NameFlagDoNotQueue); err != nil || r != dbus.RequestNameReplyPrimaryOwner {
+		t.Fatal(r, err)
+	}
+	reminders, err := newSessionNotices(us).clear()
+	if err != nil || len(reminders) != 1 {
+		t.Fatal(reminders, err)
+	}
+	close(h.closed)
+	got := map[uint32]bool{}
+	for id := range h.closed {
+		got[id] = true
+	}
+	if len(got) != 2 || !got[1] || !got[2] {
+		t.Errorf("closed: %v", got)
+	}
+}
+
 type fakeCalls struct{ state atomic.Value }
 
 func (m *fakeCalls) State() (string, string, *dbus.Error) {

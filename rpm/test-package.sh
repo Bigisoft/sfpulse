@@ -193,6 +193,7 @@ rpm -U --nodeps --oldpackage "$OLD"
 original "after going back to a version without it" 2
 sfpulse -U
 has_block "after the update from a version without it" 2
+block_in_lists 2 # left by a test build
 rpm -U --nodeps --oldpackage "$OLD17"
 original_lists "after going back to 1.7" 2
 echo "ok: after going back to 1.7"
