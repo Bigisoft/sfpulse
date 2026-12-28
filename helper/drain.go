@@ -128,6 +128,15 @@ func (d *drainWatch) setOn(on bool) bool {
 	return !d.st.Off
 }
 
+// levelDrop is how many % the battery's own level went down. A level that
+// could not be read is 0, which tells nothing.
+func levelDrop(last, now int) int {
+	if last <= 0 || now <= 0 {
+		return 0
+	}
+	return max(last-now, 0)
+}
+
 // add takes a minute in and tells when the stretch is complete. Minutes that
 // lie too far apart do not make one stretch.
 func (s *drainSpan) add(m drainMinute, length float64) bool {

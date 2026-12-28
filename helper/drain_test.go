@@ -286,3 +286,29 @@ func TestDrainText(t *testing.T) {
 		t.Errorf("battery, nothing learned: %q %q", title, body)
 	}
 }
+
+// A level that could not be read is 0, which is no drop to nothing.
+func TestDrainLevelNotRead(t *testing.T) {
+	for _, c := range []struct{ last, now, want int }{{80, 78, 2}, {80, 80, 0}, {79, 80, 0}, {80, 0, 0}, {0, 80, 0}, {0, 0, 0}, {80, -1, 0}} {
+		if got := levelDrop(c.last, c.now); got != c.want {
+			t.Errorf("from %d to %d: %d, want %d", c.last, c.now, got, c.want)
+		}
+	}
+	d := newDrainTest(t)
+	for i := 0; i < 60; i++ { // the current alone says a lot
+		last, now := 80, 80
+		if i == 30 {
+			now = 0
+		} else if i == 31 {
+			last = 0
+		}
+		d.now += 60
+		d.got = append(d.got, d.minute(drainMinute{now: d.now, dt: 60, lost: 0.1, gauge: float64(levelDrop(last, now))})...)
+	}
+	d.want()
+	for _, day := range d.st.Bat {
+		if day.Max > 6.1 { // 6 is what the current says
+			t.Fatalf("learned: %+v", d.st.Bat)
+		}
+	}
+}

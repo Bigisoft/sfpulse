@@ -3,10 +3,10 @@ package main
 // The drain warning's side towards the rest of the helper (drain.go decides).
 
 // watchDrain takes in one interval on battery. dropped is how many % the
-// battery's own level went down in it. Called with the helper lock held.
+// battery's own level went down in it (levelDrop). Called with the helper lock held.
 func (h *helper) watchDrain(now int64, dt, screenSecs, mah float64, dropped int, b batReading, ticks map[string]float64) {
 	m := drainMinute{now: now, dt: dt, screen: screenSecs, call: h.inCall.Load(), cpu: map[string]float64{},
-		gauge: float64(max(dropped, 0))}
+		gauge: float64(dropped)}
 	if b.fullUAh > 0 {
 		m.lost = mah / (float64(b.fullUAh) / 1000) * 100
 	}
