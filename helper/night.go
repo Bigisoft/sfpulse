@@ -31,6 +31,7 @@ const (
 	nightTo     = 6 // o'clock
 	nightMin    = 3 * 3600
 	nightCore   = 3600
+	nightMost   = 7 * 24 * 3600 // a longer one is a clock that was corrected
 	maxNights   = 60
 	nightBars   = 14 // shown, and used for what is usual
 	usualFrom   = 3  // nights needed to say what is usual
@@ -210,14 +211,16 @@ func (n *nightTracker) screenOn(e edge, busy func(map[string]float64) []nightApp
 	}
 	n.off = false
 	r := n.st.Cur
-	if r == nil || e.at < n.offAt { // the clock was set back
+	// the clock was set back, or was far behind until now
+	if r == nil || e.at < n.offAt || e.at-r.Start > nightMost {
 		n.st.Cur = nil
 		return
 	}
 	secs := float64(e.at - n.offAt)
 	r.End = e.at
 	r.OffSecs += secs
-	n.charged = n.charged || e.pct > r.EndPct && r.EndPct >= 0
+	// one more is the gauge, not a charger (as in chargeStep)
+	n.charged = n.charged || e.pct > r.EndPct+1 && r.EndPct >= 0
 	r.Charged = r.Charged || n.charged
 	r.EndPct = e.pct
 	if d = e.marks.since(n.mark); d.ok {
@@ -298,6 +301,8 @@ type nightReply struct {
 	Last   *nightJSON  `json:"last"`   // null without a night that ended lately
 	Usual  float64     `json:"usual"`  // % per hour in the nights before it, -1 when not known yet
 	Nights []nightJSON `json:"nights"` // the latest ones, newest first, without the lists
+	// Android App Support is installed
+	Support bool `json:"support"`
 }
 
 func (r nightRec) lossKnown() bool { return !r.Charged && r.StartPct >= 0 && r.EndPct >= 0 }

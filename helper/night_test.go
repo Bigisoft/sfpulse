@@ -219,3 +219,44 @@ func TestNightLevelNotRead(t *testing.T) {
 		t.Fatalf("last night: %+v", l)
 	}
 }
+
+// The gauge may go up by one without a charger.
+func TestNightLevelWentUpByOne(t *testing.T) {
+	for _, c := range []struct {
+		to     int
+		nights bool
+	}{{81, false}, {82, true}} {
+		n := newNightTest(t)
+		n.screenOff(n.edge(clock(23, 0), 80, false))
+		_, onBattery := n.screenOn(n.edge(clock(27, 0), c.to, false), testBusy)
+		if onBattery == c.nights || n.st.Cur.Charged != c.nights {
+			t.Fatalf("up to %d: on battery %v, %+v", c.to, onBattery, n.st.Cur)
+		}
+		n.rest(clock(27, 1), clock(31, 0), c.to, 76, 1, 1)
+		l := n.reply(clock(31, 1)).Last
+		if l == nil || !c.nights && (l.Start != clock(23, 0) || l.Lost != 4) {
+			t.Fatalf("up to %d: %+v", c.to, l)
+		}
+	}
+}
+
+// The clock can start in 1970 and be corrected during a rest.
+func TestNightClockCorrected(t *testing.T) {
+	n := newNightTest(t)
+	n.screenOff(n.edge(3600, 80, false))
+	if d, _ := n.screenOn(n.edge(clock(9, 0), 79, false), testBusy); d.ok || n.st.Cur != nil || len(n.st.Nights) != 0 {
+		t.Fatalf("a rest of decades was kept: %+v", n.st)
+	}
+	if r := n.reply(clock(9, 1)); r.Last != nil {
+		t.Fatalf("reported: %+v", r.Last)
+	}
+	n.rest(clock(23, 0), clock(31, 0), 79, 70, 1, 1)
+	if l := n.reply(clock(31, 1)).Last; l == nil || l.Lost != 9 {
+		t.Fatalf("afterwards: %+v", l)
+	}
+	n = newNightTest(t) // left alone for days
+	n.rest(clock(23, 0), clock(23+3*24, 0), 80, 40, 1, 1)
+	if l := n.reply(clock(23+3*24, 1)).Last; l == nil || l.Lost != 40 {
+		t.Fatalf("three days: %+v", l)
+	}
+}
