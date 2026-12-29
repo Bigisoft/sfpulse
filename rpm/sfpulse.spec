@@ -37,10 +37,15 @@ install -D -m 755 %{_sourcedir}/sfpulse-boot-guard.sh \
     %{buildroot}/etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 # puts Background use on the system Settings page of an Android app
 install -D -m 755 %{_sourcedir}/sfpulse-settings-page.sh %{buildroot}/usr/libexec/%{name}/sfpulse-settings-page
+# takes out what test builds of 1.8.0 put into the lists of Bluetooth devices
+install -D -m 755 %{_sourcedir}/sfpulse-old-block.sh %{buildroot}/usr/libexec/%{name}/sfpulse-old-block
+install -D -m 644 %{_sourcedir}/sfpulse-page-block.sh %{buildroot}/usr/libexec/%{name}/sfpulse-page-block.sh
 install -d %{buildroot}/usr/share/sfpulse/qml
 install -m 644 %{_sourcedir}/qml/*.qml %{buildroot}/usr/share/sfpulse/qml/
 install -m 644 %{_sourcedir}/icon.png %{buildroot}/usr/share/sfpulse/icon.png
 install -D -m 644 %{_sourcedir}/sfpulse.desktop %{buildroot}/usr/share/applications/sfpulse.desktop
+# opens the app when one of its notices is tapped
+install -D -m 644 %{_sourcedir}/org.sfpulse.app.service %{buildroot}/usr/share/dbus-1/services/org.sfpulse.app.service
 # tab icon next to the theme's icons, so it is tinted for light and dark ambiences;
 # one drawing per display scale, thin lines like the system icons
 for z in z1.0 z1.25 z1.5 z1.5-large z1.75 z2.0 z2.5; do
@@ -82,8 +87,13 @@ fi
 # or update, and after every package that brings files under the Settings pages
 # (an update of that page puts the original back). A page that does not fit is
 # left alone. Nothing is restarted.
+# What test builds of 1.8.0 kept about Bluetooth devices goes: their block in the
+# system's lists and the saved levels. Here and not in post, because the old
+# service still saves when it is stopped after that.
 %posttrans
 /usr/libexec/%{name}/sfpulse-settings-page apply >/dev/null 2>&1 || :
+/usr/libexec/%{name}/sfpulse-old-block >/dev/null 2>&1 || :
+rm -f /var/lib/sfpulse/bluetooth.json /var/lib/sfpulse/bluetooth.json.tmp || :
 
 %transfiletriggerin -- /usr/share/jolla-settings/pages
 /usr/libexec/%{name}/sfpulse-settings-page apply </dev/null >/dev/null 2>&1 || :
@@ -94,6 +104,9 @@ fi
 # to 1.6) leaves the original page
 if [ -x /usr/libexec/%{name}/sfpulse-settings-page ]; then
     /usr/libexec/%{name}/sfpulse-settings-page restore >/dev/null 2>&1 || :
+fi
+if [ -x /usr/libexec/%{name}/sfpulse-old-block ]; then
+    /usr/libexec/%{name}/sfpulse-old-block >/dev/null 2>&1 || :
 fi
 if [ "$1" -eq 0 ]; then
     if loginctl list-sessions 2>/dev/null | grep -q seat0; then
@@ -127,6 +140,8 @@ fi
 %dir /usr/libexec/%{name}
 /usr/libexec/%{name}/sfupdate-check
 /usr/libexec/%{name}/sfpulse-settings-page
+/usr/libexec/%{name}/sfpulse-old-block
+/usr/libexec/%{name}/sfpulse-page-block.sh
 /usr/lib/systemd/user/%{name}-update.service
 /usr/lib/systemd/user/%{name}-update.timer
 %dir /usr/share/sfupdate
@@ -140,5 +155,6 @@ fi
 /etc/appsupport.conf.d/init/prepare-post-hook.d/50-sfpulse-boot-guard.sh
 /usr/share/sfpulse
 /usr/share/applications/sfpulse.desktop
+/usr/share/dbus-1/services/org.sfpulse.app.service
 /usr/share/themes/sailfish-default/silica/*/icons-monochrome/icon-m-sfpulse-thermometer.png
 %dir /var/lib/sfpulse

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -185,23 +187,37 @@ type unitRow struct {
 	JobPath                                  dbus.ObjectPath
 }
 
+// unlocked runs f, which waits for others, without the lock that is held.
+func (h *helper) unlocked(f func()) {
+	h.mu.Unlock()
+	defer h.mu.Lock()
+	f()
+}
+
+// busOf gives the bus where the systemd of a scope is; h.mu is held.
+func (h *helper) busOf(scope string) *dbus.Conn {
+	if scope == "user" {
+		return h.sess
+	}
+	return h.sys
+}
+
 func listUnits(c *dbus.Conn) ([]unitRow, error) {
 	if c == nil {
 		return nil, fmt.Errorf("not connected")
 	}
 	var rows []unitRow
-	err := c.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1").
-		Call("org.freedesktop.systemd1.Manager.ListUnits", 0).Store(&rows)
+	err := busCall(c, systemdName, "/org/freedesktop/systemd1", systemdName+".Manager.ListUnits").Store(&rows)
 	return rows, err
 }
 
-func unitFileState(c *dbus.Conn, unit string) string {
+func unitFileState(ctx context.Context, c *dbus.Conn, unit string) string {
 	if c == nil {
 		return ""
 	}
 	var st string
 	err := c.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1").
-		Call("org.freedesktop.systemd1.Manager.GetUnitFileState", 0, unit).Store(&st)
+		CallWithContext(ctx, "org.freedesktop.systemd1.Manager.GetUnitFileState", 0, unit).Store(&st)
 	if err != nil {
 		return ""
 	}
@@ -236,12 +252,15 @@ func (h *helper) servicesReply() servicesJSON {
 	rep := servicesJSON{OK: true, Services: []serviceJSON{}}
 	addons := readAddons(reposDir)
 	var rows []serviceJSON
-	for _, s := range []src{{"system", h.sys}, {"user", h.sess}} {
-		units, err := listUnits(s.conn)
-		if err != nil {
-			continue
+	srcs := []src{{"system", h.sys}, {"user", h.sess}}
+	units := map[string][]unitRow{}
+	h.unlocked(func() {
+		for _, s := range srcs {
+			units[s.scope], _ = listUnits(s.conn)
 		}
-		for _, u := range units {
+	})
+	for _, s := range srcs {
+		for _, u := range units[s.scope] {
 			if !strings.HasSuffix(u.Name, ".service") || u.Active != "active" || u.Sub != "running" {
 				continue
 			}
@@ -308,7 +327,7 @@ func splitUnitID(id string) (scope, unit string, ok bool) {
 }
 
 // serviceAction restarts or stops an unlocked service.
-func (h *helper) serviceAction(id, action string) error {
+func serviceAction(sys, sess *dbus.Conn, id, action string) error {
 	scope, unit, ok := splitUnitID(id)
 	if !ok || !strings.HasSuffix(unit, ".service") {
 		return fmt.Errorf("unknown service")
@@ -325,19 +344,21 @@ func (h *helper) serviceAction(id, action string) error {
 	default:
 		return fmt.Errorf("unknown action")
 	}
-	c := h.sys
+	c := sys
 	if scope == "user" {
-		c = h.sess
+		c = sess
 	}
 	log.Printf("%s %s", action, id)
 	if c != nil {
 		var job dbus.ObjectPath
-		err := c.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1").
-			Call("org.freedesktop.systemd1.Manager."+method, 0, unit, "replace").Store(&job)
+		err := busCall(c, systemdName, "/org/freedesktop/systemd1", systemdName+".Manager."+method, unit, "replace").Store(&job)
 		if err == nil {
 			return nil
 		}
 		log.Printf("%s %s over D-Bus: %v", action, id, err)
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("systemd did not answer") // it may still do it: not twice
+		}
 	}
 	var out string
 	var err error
@@ -390,6 +411,9 @@ func bootUnits() []bootUnit {
 	}...)
 }
 
+// androidSupport tells whether Android App Support is installed.
+func androidSupport() bool { return unitFileExists("system", "appsupport@"+userName+".service") }
+
 func unitFileExists(scope, unit string) bool {
 	dirs := []string{"/etc/systemd/system", "/usr/lib/systemd/system", "/lib/systemd/system"}
 	if scope == "user" {
@@ -423,12 +447,8 @@ type startupReplyJSON struct {
 	Items []startupJSON `json:"items"`
 }
 
-func (h *helper) unitEnabled(scope, unit string) (state string, on bool) {
-	c := h.sys
-	if scope == "user" {
-		c = h.sess
-	}
-	state = unitFileState(c, unit)
+func unitEnabled(ctx context.Context, c *dbus.Conn, unit string) (state string, on bool) {
+	state = unitFileState(ctx, c, unit)
 	switch state {
 	case "enabled", "enabled-runtime", "static", "indirect", "generated", "alias", "linked", "linked-runtime":
 		return state, true
@@ -448,14 +468,29 @@ func findBootUnit(scope, unit string) *bootUnit {
 func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 	rep := startupReplyJSON{OK: true, Items: []startupJSON{}}
 	var core []startupJSON
-	for _, b := range bootUnits() {
-		if !unitFileExists(b.scope, b.unit) {
-			continue
+	type found struct {
+		bootUnit
+		on bool
+	}
+	var units []found
+	buses := map[string]*dbus.Conn{"system": h.sys, "user": h.sess}
+	h.unlocked(func() {
+		all := bootUnits()
+		for _, scope := range []string{"system", "user"} {
+			ctx, cancel := context.WithTimeout(context.Background(), busWait) // for all of them
+			for _, b := range all {
+				if b.scope != scope || !unitFileExists(b.scope, b.unit) {
+					continue
+				}
+				if state, on := unitEnabled(ctx, buses[scope], b.unit); state != "" {
+					units = append(units, found{b, on})
+				}
+			}
+			cancel()
 		}
-		state, on := h.unitEnabled(b.scope, b.unit)
-		if state == "" {
-			continue
-		}
+	})
+	for _, b := range units {
+		on := b.on
 		name, icon := b.name, b.icon
 		if b.pkg != "" {
 			if a, ok := h.procs.ix.sfByID["s:"+b.pkg]; ok && a.icon != "" {
@@ -476,7 +511,7 @@ func (h *helper) startupReply(androidItems []startupJSON) startupReplyJSON {
 }
 
 // setUnitStartup enables or disables an add-on or extra unit at boot.
-func (h *helper) setUnitStartup(scope, unit string, on bool) (bool, error) {
+func setUnitStartup(c *dbus.Conn, scope, unit string, on bool) (bool, error) {
 	b := findBootUnit(scope, unit)
 	if b == nil || b.group == "core" || b.fixed {
 		return false, fmt.Errorf("%s cannot be changed", unitBase(unit))
@@ -531,7 +566,12 @@ func (h *helper) setUnitStartup(scope, unit string, on bool) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("%s failed: %s", verb, strings.TrimSpace(out))
 	}
-	state, now := h.unitEnabled(scope, unit)
+	ctx, cancel := context.WithTimeout(context.Background(), busWait)
+	defer cancel()
+	state, now := unitEnabled(ctx, c, unit)
+	if state == "" {
+		return on, nil // no answer; the command went well
+	}
 	if !on && now {
 		// say so rather than pretend: e.g. a unit without an install section
 		// that something else pulls in, or a link we could not remove

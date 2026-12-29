@@ -27,8 +27,10 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -42,17 +44,28 @@ const (
 )
 
 type helper struct {
-	mu    sync.Mutex
-	sys   *dbus.Conn
-	sess  *dbus.Conn
-	procs *procTable
-	cpu   *cpuTracker
-	pss   *pssCache
-	bat   *recorder
-	boot  *bootMgr
-	sleep *sleepMgr
-	dns   *rdns
-	hlth  *healthStore
+	mu     sync.Mutex
+	unitOp sync.Mutex // held while a unit's start at boot is switched, never with mu waiting for it
+	sys    *dbus.Conn
+	sess   *dbus.Conn
+	procs  *procTable
+	cpu    *cpuTracker
+	pss    *pssCache
+	bat    *recorder
+	boot   *bootMgr
+	sleep  *sleepMgr
+	dns    *rdns
+	hlth   *healthStore
+	night  *nightTracker
+	drain  *drainWatch
+	notes  *noteBox
+	found  []note // warnings of this minute
+
+	remind *reminder
+	data   *dataWatch
+
+	inCall  atomic.Bool                       // a phone call is going on (callwatch.go)
+	watches map[string]func(*dbus.Conn) error // still to start; the main loop's own
 }
 
 // ---------- D-Bus API ----------
@@ -92,6 +105,20 @@ func (a api) History() (string, *dbus.Error) {
 	return a.guard("History", func() string { return toJSON(a.h.historyReply()) })
 }
 
+// Night is the report of the last night and the nights before (night.go).
+func (a api) Night() (string, *dbus.Error) {
+	return a.guard("Night", func() string {
+		r := a.h.night.reply(time.Now().Unix())
+		r.Support = androidSupport()
+		return toJSON(r)
+	})
+}
+
+// DataUse is the data per app, today and this month (datawatch.go).
+func (a api) DataUse() (string, *dbus.Error) {
+	return a.guard("DataUse", func() string { return toJSON(a.h.dataReply()) })
+}
+
 // Sleeping lists the Android apps kept asleep.
 func (a api) Sleeping() (string, *dbus.Error) {
 	return a.guard("Sleeping", func() string { return toJSON(a.h.sleepingReply()) })
@@ -106,6 +133,21 @@ func (a api) WakeApp(id string) (string, *dbus.Error) {
 	if err := a.h.sleep.wake(id[2:]); err != nil {
 		return errJSON(err.Error()), nil
 	}
+	go a.h.remind.refresh()
+	return `{"ok":true}`, nil
+}
+
+// WakeReminded is WakeApp for the button of the reminder (reminder.go). The
+// home screen does not show what came back, so the reminder tells a failure.
+func (a api) WakeReminded(id string) (string, *dbus.Error) {
+	if !strings.HasPrefix(id, "a:") || !pkgRe.MatchString(id[2:]) {
+		return errJSON("unknown app"), nil
+	}
+	if err := a.h.sleep.wake(id[2:]); err != nil {
+		go a.h.remind.wakeFailed(id[2:], err.Error())
+		return errJSON(err.Error()), nil
+	}
+	go a.h.remind.refresh()
 	return `{"ok":true}`, nil
 }
 
@@ -137,6 +179,35 @@ func (a api) background(name, id string, f func(pkg string) bgReply) (string, *d
 // its own small store.
 func (a api) BatteryHealth() (string, *dbus.Error) {
 	return toJSON(a.h.hlth.reply()), nil
+}
+
+// DrainWarnings is the switch for the warnings about unusual drain (drain.go).
+func (a api) DrainWarnings() (string, *dbus.Error) {
+	return a.unlocked("DrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.on()} })
+}
+
+func (a api) SetDrainWarnings(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetDrainWarnings", func() interface{} { return setReply{OK: true, On: a.h.drain.setOn(on)} })
+}
+
+// SleepReminders is the switch for the reminders of sleeping apps (reminder.go).
+func (a api) SleepReminders() (string, *dbus.Error) {
+	return a.unlocked("SleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.on(), Absent: !androidSupport()} })
+}
+
+func (a api) SetSleepReminders(on bool) (string, *dbus.Error) {
+	return a.unlocked("SetSleepReminders", func() interface{} { return setReply{OK: true, On: a.h.remind.setOn(on), Absent: !androidSupport()} })
+}
+
+// unlocked is guard without the helper lock, for parts that have their own.
+func (a api) unlocked(name string, f func() interface{}) (res string, derr *dbus.Error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s: panic: %v", name, r)
+			res, derr = errJSON(fmt.Sprintf("internal error in %s", name)), nil
+		}
+	}()
+	return toJSON(f()), nil
 }
 
 // Temperatures only reads sysfs; no helper lock.
@@ -185,9 +256,10 @@ func (a api) StopApp(id string) (string, *dbus.Error) {
 func (a api) ServiceAction(id, action string) (string, *dbus.Error) {
 	return a.guard("ServiceAction", func() string {
 		h := a.h
+		sys, sess := h.sys, h.sess
 		h.mu.Unlock() // systemd may take a while; nothing shared is touched
 		defer h.mu.Lock()
-		if err := h.serviceAction(id, action); err != nil {
+		if err := serviceAction(sys, sess, id, action); err != nil {
 			return errJSON(err.Error())
 		}
 		return `{"ok":true}`
@@ -197,6 +269,8 @@ func (a api) ServiceAction(id, action string) (string, *dbus.Error) {
 type setReply struct {
 	OK bool `json:"ok"`
 	On bool `json:"on"`
+	// of no use on this phone
+	Absent bool `json:"absent,omitempty"`
 }
 
 func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
@@ -212,7 +286,15 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 		if !ok {
 			return errJSON("unknown item")
 		}
-		now, err := a.h.setUnitStartup(scope, unit, on)
+		h := a.h
+		h.mu.Unlock() // systemd may take a while
+		defer h.mu.Lock()
+		h.unitOp.Lock() // one switch after the other
+		defer h.unitOp.Unlock()
+		h.mu.Lock()
+		c := h.busOf(scope)
+		h.mu.Unlock()
+		now, err := setUnitStartup(c, scope, unit, on)
 		if err != nil {
 			return errJSON(err.Error())
 		}
@@ -222,8 +304,36 @@ func (a api) SetStartup(id string, on bool) (string, *dbus.Error) {
 
 // ---------- buses ----------
 
+// connectSystem opens the system bus, at the start and again when the
+// connection was lost: without it neither the screen nor App Support is known.
+func (h *helper) connectSystem() error {
+	c, err := dbus.ConnectSystemBus(inOrder())
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.sys = c
+	h.mu.Unlock()
+	h.watches = map[string]func(*dbus.Conn) error{"screen": h.watchScreen, "App Support": h.watchAppSupport,
+		"call": h.watchCalls}
+	h.startWatches()
+	return nil
+}
+
+// startWatches starts what is not followed yet on this connection. What fails,
+// with a system that is too busy for example, gets its next turn in a while.
+func (h *helper) startWatches() {
+	for name, start := range h.watches {
+		if err := start(h.sys); err != nil {
+			log.Printf("%s signals: %v (trying again)", name, err)
+			continue
+		}
+		delete(h.watches, name)
+	}
+}
+
 func (h *helper) connectSession() error {
-	c, err := dbus.Connect(sessionAddr)
+	c, err := dbus.Connect(sessionAddr, inOrder(), dbus.WithAuth(dbus.AuthExternal(strconv.Itoa(os.Geteuid()))))
 	if err != nil {
 		return err
 	}
@@ -239,6 +349,7 @@ func (h *helper) connectSession() error {
 	h.mu.Lock()
 	h.sess = c
 	h.mu.Unlock()
+	go serveNotices(c, h.notes, h.remind)
 	go func() {
 		<-c.Context().Done()
 		log.Printf("session bus closed")
@@ -249,38 +360,6 @@ func (h *helper) connectSession() error {
 		h.mu.Unlock()
 	}()
 	log.Printf("session bus connected")
-	return nil
-}
-
-// watchScreen follows mce's display state; "dimmed" counts as on.
-func (h *helper) watchScreen() error {
-	var st string
-	err := h.sys.Object("com.nokia.mce", "/com/nokia/mce/request").
-		Call("com.nokia.mce.request.get_display_status", 0).Store(&st)
-	if err != nil {
-		log.Printf("display status: %v (assuming on)", err)
-		st = "on"
-	}
-	h.mu.Lock()
-	h.bat.screen.set(st != "off", time.Now().Unix())
-	h.mu.Unlock()
-	if err := h.sys.AddMatchSignal(dbus.WithMatchInterface("com.nokia.mce.signal"),
-		dbus.WithMatchMember("display_status_ind")); err != nil {
-		return err
-	}
-	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
-	go func() {
-		for sig := range ch {
-			if sig.Name != "com.nokia.mce.signal.display_status_ind" || len(sig.Body) == 0 {
-				continue
-			}
-			v, _ := sig.Body[0].(string)
-			h.mu.Lock()
-			h.bat.screen.set(v != "off", time.Now().Unix())
-			h.mu.Unlock()
-		}
-	}()
 	return nil
 }
 
@@ -302,6 +381,9 @@ func main() {
 		return
 	}
 	detectSessionUser()
+	if len(os.Args) > 1 && os.Args[1] == "data-check" {
+		os.Exit(dataCheck(os.Args[2:]))
+	}
 	ix := newAppIndex()
 	if len(os.Args) > 1 && os.Args[1] == "bench" {
 		// Measures the cost of the once-a-minute process scan; changes nothing.
@@ -322,24 +404,21 @@ func main() {
 		bat:   newRecorder(),
 		dns:   newRDNS(),
 		hlth:  newHealthStore(),
+		night: newNightTracker(nightFile),
+		drain: newDrainWatch(drainFile),
+		notes: newNoteBox(),
 	}
 	go h.hlth.loop()
 	h.boot = newBootMgr(ix.thirdPartyShared)
 	h.boot.ensure() // warm up: the first package manager query is slow
 	go h.boot.holdLoop()
 	h.sleep = newSleepMgr(sleepFile, ix.thirdPartyShared)
+	h.remind = newReminder(h.sleep)
+	h.data = newDataWatch()
 	go h.sleep.loop()
 
-	var err error
-	h.sys, err = dbus.ConnectSystemBus()
-	if err != nil {
+	if err := h.connectSystem(); err != nil {
 		log.Fatalf("system bus: %v", err)
-	}
-	if err := h.watchScreen(); err != nil {
-		log.Printf("screen signals: %v", err)
-	}
-	if err := h.watchAppSupport(); err != nil {
-		log.Printf("App Support signals: %v", err)
 	}
 	b := readBattery()
 	b.limit, b.resume = readChargeLimit(h.sys)
@@ -354,14 +433,27 @@ func main() {
 	fast := time.NewTicker(15 * time.Second)
 	defer fast.Stop()
 	n := 0
+	var joining atomic.Bool
 	for {
 		h.mu.Lock()
 		noSession := h.sess == nil
 		h.mu.Unlock()
-		if noSession {
-			if err := h.connectSession(); err != nil && n%20 == 0 {
-				log.Printf("session bus: %v (retrying)", err)
+		if noSession && joining.CompareAndSwap(false, true) {
+			// on its own: a session bus that does not answer holds up nothing
+			go func(tell bool) {
+				defer joining.Store(false)
+				if err := h.connectSession(); err != nil && tell {
+					log.Printf("session bus: %v (retrying)", err)
+				}
+			}(n%20 == 0)
+		}
+		if h.sys.Context().Err() != nil {
+			log.Printf("system bus closed, connecting again")
+			if err := h.connectSystem(); err != nil {
+				log.Printf("system bus: %v (trying again)", err)
 			}
+		} else if n%4 == 0 {
+			h.startWatches()
 		}
 		select {
 		case <-stop:
@@ -371,6 +463,15 @@ func main() {
 			h.minute(b)
 			h.bat.save()
 			h.mu.Unlock()
+			e := readEdge(time.Now().Unix())
+			h.mu.Lock()
+			h.stopData()
+			if r := h.night.st.Cur; r != nil {
+				r.Loads = h.loads(r.Data)
+			}
+			h.night.stop(e, h.busiest)
+			h.mu.Unlock()
+			h.remind.stop()
 			log.Printf("sfpulse: stopped, battery data saved")
 			return
 		case <-fast.C:
@@ -385,6 +486,8 @@ func main() {
 			h.bat.sampleCurrent(st, cur, online)
 			if n%4 == 0 {
 				h.minute(b)
+				h.showFound(b)
+				h.remindSleeping(time.Now().Unix())
 			}
 			h.mu.Unlock()
 		}

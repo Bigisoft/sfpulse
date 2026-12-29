@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -299,30 +300,47 @@ func bootGuardMain(args []string) {
 	runBootGuard("hook", instance, st.Disabled, asleep)
 }
 
+const systemdName = "org.freedesktop.systemd1"
+
 // watchAppSupport starts the guard when the App Support unit begins to
 // start. It costs nothing while idle: the match is for this one unit, so the
 // helper is only woken when App Support changes state.
-func (h *helper) watchAppSupport() error {
-	const sd = "org.freedesktop.systemd1"
+func (h *helper) watchAppSupport(c *dbus.Conn) (err error) {
+	const sd = systemdName
+	ch := make(chan *dbus.Signal, 16)
+	c.Signal(ch)
+	defer func() {
+		if err != nil {
+			c.RemoveSignal(ch) // nobody would read it
+		}
+	}()
+	o := owners{}
+	if err := o.watch(c, sd); err != nil {
+		return err
+	}
 	unit := "appsupport@" + userName + ".service"
-	mgr := h.sys.Object(sd, "/org/freedesktop/systemd1")
+	mgr := func(method string, args ...interface{}) *dbus.Call {
+		return busCall(c, sd, "/org/freedesktop/systemd1", sd+".Manager."+method, args...)
+	}
 	var path dbus.ObjectPath
-	if err := mgr.Call(sd+".Manager.LoadUnit", 0, unit).Store(&path); err != nil {
+	if err := mgr("LoadUnit", unit).Store(&path); err != nil {
 		return err
 	}
 	// systemd only sends unit signals to connections that asked for them
-	if err := mgr.Call(sd+".Manager.Subscribe", 0).Err; err != nil {
+	if err := subscribed(mgr("Subscribe").Err); err != nil {
 		return err
 	}
-	if err := h.sys.AddMatchSignal(dbus.WithMatchSender(sd), dbus.WithMatchObjectPath(path),
+	if err := c.AddMatchSignal(dbus.WithMatchSender(sd), dbus.WithMatchObjectPath(path),
 		dbus.WithMatchInterface("org.freedesktop.DBus.Properties"), dbus.WithMatchMember("PropertiesChanged")); err != nil {
 		return err
 	}
 	starting := func() bool {
-		obj := h.sys.Object(sd, path)
-		a, err1 := obj.GetProperty(sd + ".Unit.ActiveState")
-		s, err2 := obj.GetProperty(sd + ".Unit.SubState")
-		if err1 != nil || err2 != nil {
+		var a, s dbus.Variant
+		// without a limit: a start must not be missed because systemd is busy
+		get := func(p string, v *dbus.Variant) error {
+			return c.Object(sd, path).Call("org.freedesktop.DBus.Properties.Get", 0, sd+".Unit", p).Store(v)
+		}
+		if get("ActiveState", &a) != nil || get("SubState", &s) != nil {
 			return false
 		}
 		active, _ := a.Value().(string)
@@ -342,15 +360,19 @@ func (h *helper) watchAppSupport() error {
 			runBootGuard("systemd", userName, h.boot.remembered(), h.sleep.packages())
 		}()
 	}
-	ch := make(chan *dbus.Signal, 16)
-	h.sys.Signal(ch)
-	was := starting()
-	if was {
-		fire() // the helper came up while App Support is starting
-	}
 	go func() {
+		was := starting()
+		if was {
+			fire() // the helper came up while App Support is starting
+		}
 		for sig := range ch {
-			if sig.Path != path || sig.Name != "org.freedesktop.DBus.Properties.PropertiesChanged" {
+			news, restarted := unitSignal(o, sig, path)
+			if restarted { // it knows nothing of who had asked for signals
+				if err := subscribed(mgr("Subscribe").Err); err != nil {
+					log.Printf("App Support signals: %v", err)
+				}
+			}
+			if !news {
 				continue
 			}
 			now := starting()
@@ -361,4 +383,23 @@ func (h *helper) watchAppSupport() error {
 		}
 	}()
 	return nil
+}
+
+// unitSignal tells whether systemd itself (owners.go) has news about the unit,
+// and whether it is a systemd that just came back. What the news are is asked.
+func unitSignal(o owners, sig *dbus.Signal, unit dbus.ObjectPath) (news, restarted bool) {
+	if _, now, ok := o.changed(sig); ok {
+		return now != "", now != ""
+	}
+	return o.sent(sig, systemdName) && sig.Path == unit &&
+		sig.Name == "org.freedesktop.DBus.Properties.PropertiesChanged", false
+}
+
+// subscribed: asking systemd for its signals a second time is no failure.
+func subscribed(err error) error {
+	var refused dbus.Error
+	if errors.As(err, &refused) && refused.Name == systemdName+".AlreadySubscribed" {
+		return nil
+	}
+	return err
 }

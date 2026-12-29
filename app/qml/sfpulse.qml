@@ -35,6 +35,9 @@ ApplicationWindow {
     property var prevBattery: null       // last PreviousBattery() reply
     property bool showPrev: false        // the Battery tab shows the previous period
     property var health: null            // last good BatteryHealth() reply
+    property bool nightKnown: false      // the service has answered, or failed to
+    property var dataUse: null           // last good DataUse() reply
+    property var night: null             // last good Night() reply
     property var appsInfo: null          // last Apps() reply without the list
     property alias appsSort: settings.appsSort
     property var netApps: ({})           // appId -> { name, icon, kind, count } for section headers
@@ -67,6 +70,37 @@ ApplicationWindow {
         service: "org.sfpulse"
         path: "/org/sfpulse"
         iface: "org.sfpulse"
+    }
+
+    // A tap on one of Pulse's notices lands here (the helper's notes.go); D-Bus
+    // starts the app for it when it is not running.
+    property string wantedPage: ""       // an app's id, "standby" or "sleeping"
+    DBusAdaptor {
+        service: "org.sfpulse.app"
+        path: "/"
+        iface: "org.sfpulse.app"
+        xml: '<interface name="org.sfpulse.app"><method name="openPage"><arg name="page" type="s" direction="in"/></method></interface>'
+        function openPage(page) {
+            app.wantedPage = String(page)
+            app.activate()
+        }
+    }
+    Timer {   // once the main page is there and no page is moving
+        interval: 100
+        repeat: true
+        running: app.wantedPage !== "" && app.mainPage !== null
+        onTriggered: {
+            if (pageStack.busy)
+                return
+            var page = app.wantedPage
+            app.wantedPage = ""
+            if (pageStack.depth > 1)
+                pageStack.pop(app.mainPage, PageStackAction.Immediate)
+            if (page === "sleeping")
+                app.openSleeping()
+            else
+                app.openConsumer(page)
+        }
     }
 
     // Update a ListModel in place (keyed), so scroll position and open menus survive
@@ -137,6 +171,11 @@ ApplicationWindow {
     }
 
     function refreshBattery() {
+        refreshDrain()
+        if (Qt.application.active)   // the cover does not show it
+            refreshNight()
+    }
+    function refreshDrain() {
         call("Battery", [], function (r) {
             batteryError = r.ok ? "" : (r.error || qsTr("Unknown error"))
             if (!r.ok)
@@ -198,6 +237,35 @@ ApplicationWindow {
               : qsTr("Charger")
         return c.fast ? qsTr("%1, fast charging").arg(t) : t
     }
+    function openSettings() {
+        pageStack.push(Qt.resolvedUrl("SettingsPage.qml"), { updateChecks: updateChecks })
+    }
+    function refreshNight() {
+        call("Night", [], function (r) { night = r.ok ? r : null; nightKnown = true },
+             function () { night = null; nightKnown = true })
+    }
+    function rateText(r) {
+        return r <= 0 ? "" : qsTr("%1% per hour").arg(r < 10 ? r.toFixed(1) : Math.round(r))
+    }
+    function openDrain() {
+        pageStack.push(Qt.resolvedUrl("DrainPage.qml"))
+    }
+    function openNight() {
+        pageStack.push(Qt.resolvedUrl("NightPage.qml"))
+    }
+    function timeText(t) {
+        return Qt.formatTime(new Date(t * 1000), "hh:mm")
+    }
+    function dateTimeText(t) {
+        return Qt.formatDateTime(new Date(t * 1000), "d MMM hh:mm")
+    }
+    // what a night cost, in words
+    function nightLoss(n) {
+        return n.charged ? qsTr("On the charger")
+             : n.lost < 0 ? qsTr("Not known")
+             : n.lost === 0 ? qsTr("Less than 1%")
+             : qsTr("%1% (%2% per hour)").arg(n.lost).arg(n.rate.toFixed(1))
+    }
     function openSleeping() {
         pageStack.push(Qt.resolvedUrl("SleepingPage.qml"))
     }
@@ -255,7 +323,35 @@ ApplicationWindow {
         netConnCount = total
         syncModel(netModel, rows, "key")
     }
+    function refreshData() {
+        call("DataUse", [], function (r) { dataUse = r.ok ? r : null }, function () { dataUse = null })
+    }
+    function dataTotal(u) { return u[0] + u[1] }
+    function dataText(b) {
+        return b >= 1e9 ? qsTr("%1 GB").arg((b / 1e9).toFixed(1))
+             : b >= 1e7 ? qsTr("%1 MB").arg(Math.round(b / 1e6))
+             : b >= 1e6 ? qsTr("%1 MB").arg((b / 1e6).toFixed(1))
+             : b >= 1000 ? qsTr("%1 KB").arg(Math.round(b / 1000))
+             : b > 0 ? qsTr("under 1 KB") : qsTr("none")
+    }
+    function dataFor(id) {
+        for (var i = 0; dataUse && i < dataUse.apps.length; i++)
+            if (dataUse.apps[i].id === id)
+                return dataUse.apps[i]
+        return null
+    }
+    function dayText(d) {
+        var p = d.split("-")
+        return Qt.formatDate(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])), "d MMM")
+    }
+    function openData() {
+        pageStack.push(Qt.resolvedUrl("DataPage.qml"))
+    }
+    function openDataApp(id) {
+        pageStack.push(Qt.resolvedUrl("DataAppPage.qml"), { appId: id })
+    }
     function refreshNetwork() {
+        refreshData()
         call("Network", [], function (r) {
             if (!r.ok)
                 return
@@ -390,6 +486,18 @@ ApplicationWindow {
         }, function () {
             Notices.show(qsTr("Pulse service is not running"), Notice.Short)
             done(!on)
+        })
+    }
+
+    // a switch the service keeps (ServiceSwitch.qml); done(on) gets the state
+    // now in effect, or null when the service did not answer
+    function serviceSwitch(name, done) {
+        call(name, [], function (r) { done(r.ok ? r.on : null, r.absent) }, function () { done(null) })
+    }
+    function setServiceSwitch(name, on, done) {
+        call("Set" + name, [{ "type": "b", "value": on }], function (r) { done(r.ok ? r.on : null, r.absent) }, function () {
+            Notices.show(qsTr("Pulse service is not running"), Notice.Short)
+            done(null)
         })
     }
 

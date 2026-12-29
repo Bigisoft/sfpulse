@@ -213,6 +213,17 @@ func (h *helper) sleepingReply() sleepingJSON {
 	return rep
 }
 
+// remindSleeping looks once a minute whether the reminder for sleeping apps
+// (reminder.go) is due or no longer true. The helper lock is held.
+func (h *helper) remindSleeping(now int64) {
+	names := map[string]string{}
+	for _, e := range h.sleep.list() {
+		names[e.Pkg] = cleanName(h.procs.ix.androidMeta(e.Pkg).Name)
+	}
+	// the home screen may take its time
+	go h.remind.update(now, h.bat.screen.on && !h.inCall.Load(), names)
+}
+
 // ---------- StopApp ----------
 
 // keptOnStopAll: stoppable on their own, but left running by stop all.
@@ -271,7 +282,8 @@ func (h *helper) stopApp(id string) error {
 		var ts []target
 		for _, p := range samples {
 			// only the user's own processes of this app, never root or system ones
-			if p.e.group == id && p.e.uid == userUID && p.pid > 1 && p.pid != h.procs.self && !p.e.android {
+			if p.e.group == id && p.e.uid == userUID && p.pid > 1 && p.pid != h.procs.self && !p.e.android &&
+				usersProcess(p.pid, p.e.start) {
 				ts = append(ts, target{p.pid, p.e.start})
 			}
 		}
@@ -285,8 +297,7 @@ func (h *helper) stopApp(id string) error {
 		go func() {
 			time.Sleep(4 * time.Second)
 			for _, t := range ts {
-				b, err := readStatStart(t.pid)
-				if err == nil && b == t.start {
+				if usersProcess(t.pid, t.start) {
 					_ = syscall.Kill(t.pid, syscall.SIGKILL)
 				}
 			}
@@ -294,6 +305,16 @@ func (h *helper) stopApp(id string) error {
 		return nil
 	}
 	return fmt.Errorf("%s cannot be stopped", id)
+}
+
+// usersProcess looks again right before a signal: the scan remembers whose a
+// process was when it was first seen, and it may have become root's since.
+func usersProcess(pid int, start uint64) bool {
+	if procUID(pid) != userUID {
+		return false
+	}
+	now, err := readStatStart(pid)
+	return err == nil && now == start
 }
 
 func readStatStart(pid int) (uint64, error) {

@@ -106,6 +106,9 @@ Rules of the tab idiom (copied from Clock):
 |    1 h 5 min        612 mAh          212 mA        |  three stat tiles
 |    Screen on         Used           Drain now      |
 |                                                    |
+|  Last night                 6% (0.8% per hour)  >  |  SummaryRow, each only when
+|  Drain and health                0.4% per hour  >  |  it has something to show
+|                                                    |
 |                      Use since unplugged (estimate)|  SectionHeader
 |  [ig]  Instagram (A)                          31%  |
 |        ##############################              |
@@ -125,6 +128,7 @@ Rules of the tab idiom (copied from Clock):
 - **Hero**: current percent, then "3 h 42 min on battery" and "from 100%, about 14 h left". While charging: "Charging" and "Showing the last discharge" (the list keeps the previous session until the next unplug, which is when Android resets it too).
 - **Chart** (`design/BatteryChart.qml`): level since unplug, line in highlight colour with a vertical gradient fill (45% to 2% alpha), three faint guide lines with 100% / 50% / 0% labels on the right, a dot at "now", and under it a thin strip marking when the screen was on, like Android's. Time axis labels: "Unplugged" and "Now". If the session is shorter than 2 samples the chart area shows a centred `secondaryColor` label "Collecting data" instead.
 - **Stat tiles**: Screen on, Used (mAh), Drain now (mA). When charging, the third tile becomes "Charging at 1450 mA".
+- **Rows with an arrow** (`SummaryRow`): "Last night" opens `NightPage`; "Drain and health" (screen-off rate, or the charger's power and time to full) opens `DrainPage` with drain, charging, charge limit and battery health. Nothing else goes on this tab: what is new gets at most one row, its details a page of their own. The list appears when all parts have answered, so no row pushes it down.
 - **Bars** are scaled to the top consumer (top row is always full), the number is the true share of the drain.
 - **Estimate wording**, kept subtle: the section header says "Use since unplugged (estimate)"; the pulley item "About the estimate" pushes a short text page explaining that drain is measured once a minute and split by screen state and CPU share. No warning icons, no footnotes on every row.
 - **Pulley menu**: "About the estimate", "Refresh" (also replays the chart wipe). Deliberately no "Reset statistics": the reset is the charger.
@@ -163,7 +167,10 @@ Rules of the tab idiom (copied from Clock):
 
 ## 6. Network tab
 
+One row "Data today" on top opens `DataPage` (a total per app, today or this month); an app there opens `DataAppPage` (Wi-Fi, mobile, screen off). The tab itself stays the live connections.
+
 ```
+|  Data today                            48 MB   >   |  SummaryRow
 |                           23 connections, 7 apps   |  SectionHeader
 |  [ig] Instagram (A)                           12   |  section row: icon 48, count
 |     instagram.fsof8-1.fna.fbcdn.net:443       TCP  |
@@ -312,6 +319,8 @@ Not in the skeleton (standard Silica, described above, not run on the phone): Ne
 
 Session bus, service `org.sfpulse`, path `/org/sfpulse`, interface `org.sfpulse`. Every method returns one JSON string. Every reply has `ok` (bool) and, when `ok` is false, `error` (short human text).
 
+Any program of the user that reaches the session bus can call these methods. So each one checks its arguments itself and refuses what the app would not offer: system parts, core services and protected apps stay untouched whoever asks. New methods follow the same rule. For signals the helper listens to, only the present owner of the service counts (`helper/owners.go`), and what a restarted service has to say is asked anew.
+
 Conventions that matter for the UI:
 
 - **Ids**: `a:<android package>`, `s:<sailfish executable or desktop name>`, `sys:<process>`, plus the fixed ids `screen`, `standby`, `system`. Services: `<scope>:<unit>` with scope `system` or `user`. The same id is used across all methods, so Battery, Apps, Network and Detail can be cross-linked.
@@ -351,6 +360,13 @@ Network() ->
               "conns": [ { "proto": "tcp", "state": "ESTABLISHED", "raddr": "157.240.9.174",
                            "rport": 443, "host": "", "lport": 51234 } ] } ] }
 
+DataUse() ->                    // bytes: [Wi-Fi, mobile, of both with the screen off]
+{ "ok": true, "available": true, "since": "2026-03-04",
+  "leftToday": 0, "leftMonth": 1200000, "full": false,        // bytes in no app's total
+  "today": [48000000, 0, 9000000], "month": [910000000, 52000000, 200000000],
+  "apps": [ { "id": "a:org.example.chat", "name": "Chat", "icon": "...", "kind": "android",
+              "today": [12000000, 0, 3000000], "month": [80000000, 9000000, 30000000] } ] }   // id "rest" = Sailfish and system
+
 Services() ->
 { "ok": true,
   "services": [ { "id": "system:sfbridge.service", "unit": "sfbridge.service", "scope": "system",
@@ -378,6 +394,12 @@ SetStartup(id, on)               -> { "ok": true, "on": true }   returns the sta
 BackgroundUse(id)                -> { ok, state: unrestricted|optimized|restricted|unclear, listed, asleep, fixed, canRestrict,
                                       code: ""|not-running|system|no-answer|refused, error }   asleep: state is the choice it wakes up to
 SetBackgroundUse(id, choice)     -> the same, as Android reports it after the change
+Night()                          -> { ok, last: null or { start, end, charged, lost, rate, sleptPct, woken, blocked, android, wokenBy: [{ name, pct, raw }], busy: [{ id, name, icon, kind, secs }] }, usual, nights: [...] }   usual and sleptPct -1 when unknown; Battery() has wokenBy too
+DrainWarnings()                  -> { ok, on }   the switch for the warnings about unusual drain
+SetDrainWarnings(on)             -> the same, as it is after the change
+SleepReminders()                 -> { ok, on }   the switch for the reminders of sleeping apps
+SetSleepReminders(on)            -> the same, as it is after the change
+WakeReminded(id)                 -> WakeApp for the button of the reminder: the reminder tells a failure
 BatteryHealth()                  -> { ok, health, capacityPct, fullMah, designMah, cycles, tempC, voltageMv, technology, learned, since, history: [{ day, fullMah, cycles }] }
 Temperatures()                   -> { ok, hottest: item, groups: [id], groupNames: [name], items: [{ id, name, desc, group, tempC, level: normal|warm|hot, sensors }] }
 ```
