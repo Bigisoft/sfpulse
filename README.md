@@ -25,11 +25,14 @@ Pulse only refreshes while it is open. The small recorder that collects the batt
 ## Screenshots
 
 <p>
-<img src="docs/battery.jpg" width="200" alt="Battery tab">
-<img src="docs/apps.jpg" width="200" alt="Apps tab">
-<img src="docs/network.jpg" width="200" alt="Network tab (addresses blurred)">
-<img src="docs/heat.jpg" width="200" alt="Heat tab">
+<img src="docs/battery.jpg" width="160" alt="Battery tab">
+<img src="docs/night.jpg" width="160" alt="What the last night cost">
+<img src="docs/apps.jpg" width="160" alt="Apps tab (app names blurred)">
+<img src="docs/network.jpg" width="160" alt="Network tab (apps and addresses blurred)">
+<img src="docs/data.jpg" width="160" alt="Data used per app (app names blurred)">
+<img src="docs/heat.jpg" width="160" alt="Heat tab">
 </p>
+
 ## Install
 
 1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
