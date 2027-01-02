@@ -3,9 +3,11 @@ package main
 import (
 	"bufio"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -41,29 +43,34 @@ type appMeta struct {
 
 type sfApp struct {
 	id     string
-	bin    string // basename of the executable, or "sailfish-qml:<name>"
+	prog   program
 	name   string
 	icon   string
 	hidden bool
 }
 
 // appIndex maps processes to apps using the .desktop files and the list of
-// installed Android packages. Reloaded when the directories change.
+// installed Android packages. Reloaded when one of them changes.
 type appIndex struct {
-	dirStamp  time.Time
-	userStamp time.Time
+	sysDir, userDir string // launcher entries
+	androidDir      string // installed Android apps
+
+	gen       uint64 // counts the changes: what was decided before one may be wrong
+	entries   uint64 // the entry files as they were read
 	dataStamp time.Time
+	listStamp time.Time
 	checked   time.Time
 
-	byBin      map[string]*sfApp // executable basename -> app
+	byBin      map[string]*sfApp // program.key -> app
 	sfByID     map[string]*sfApp
 	android    map[string]appMeta // package -> launcher name/icon
 	thirdParty map[string]bool    // packages installed by the user
-	tpShared   atomic.Value       // the same map, for other goroutines
+	owners     map[int64][]string // Android user id -> group ids of its packages installed by the user, sorted
+	tpShared   atomic.Value       // thirdParty for other goroutines
 }
 
 func newAppIndex() *appIndex {
-	ix := &appIndex{}
+	ix := &appIndex{sysDir: appsDir, userDir: userAppsDir(), androidDir: androidData()}
 	ix.refresh(true)
 	return ix
 }
@@ -76,20 +83,52 @@ func modTime(path string) time.Time {
 	return st.ModTime()
 }
 
-// refresh reloads the index when a directory changed; checks at most every 20 s.
+// stampEntries changes when an entry file is added, removed or written again,
+// also in place, which a directory's own time does not tell.
+func (ix *appIndex) stampEntries() uint64 {
+	h := fnv.New64a()
+	for _, dir := range []string{ix.sysDir, ix.userDir} {
+		files, _ := os.ReadDir(dir)
+		for _, f := range files {
+			if !strings.HasSuffix(f.Name(), ".desktop") {
+				continue
+			}
+			path := filepath.Join(dir, f.Name())
+			stat := os.Stat
+			if dir == ix.userDir {
+				stat = os.Lstat // not followed when read either
+			}
+			if st, err := stat(path); err == nil {
+				fmt.Fprintln(h, path, st.Size(), st.ModTime().UnixNano())
+			}
+		}
+	}
+	return h.Sum64()
+}
+
+// refresh reloads what changed; it looks at most every 20 s.
 func (ix *appIndex) refresh(force bool) {
 	if !force && time.Since(ix.checked) < 20*time.Second {
 		return
 	}
 	ix.checked = time.Now()
-	d, u := modTime(appsDir), modTime(userAppsDir())
-	if force || !d.Equal(ix.dirStamp) || !u.Equal(ix.userStamp) {
-		ix.dirStamp, ix.userStamp = d, u
+	if n := ix.stampEntries(); force || n != ix.entries {
+		ix.entries = n
 		ix.loadDesktop()
+		ix.gen++
 	}
-	if d := modTime(androidData()); force || !d.Equal(ix.dataStamp) {
-		ix.dataStamp = d
-		ix.loadThirdParty()
+	d, l := modTime(ix.androidDir), modTime(ix.packagesList())
+	if !force && d.Equal(ix.dataStamp) && l.Equal(ix.listStamp) {
+		return
+	}
+	ix.loadThirdParty()
+	ix.dataStamp, ix.listStamp = d, l
+	if l.IsZero() {
+		return // not there at the moment: the owners stay as they were
+	}
+	if o := parsePackagesList(readTrimRaw(ix.packagesList()), ix.thirdParty); !reflect.DeepEqual(o, ix.owners) {
+		ix.owners = o
+		ix.gen++
 	}
 }
 
@@ -145,54 +184,29 @@ func parseDesktop(path string, noFollow bool) map[string]string {
 	return kv
 }
 
-// execBinary finds the program a .desktop Exec line starts, past invoker,
-// sailjail and their options. "sailfish-qml X" becomes "sailfish-qml:X".
-func execBinary(execLine string) string {
-	toks := strings.Fields(execLine)
-	wrapper := map[string]bool{"invoker": true, "sailjail": true, "firejail": true, "env": true}
-	withValue := map[string]bool{"-p": true, "--profile": true, "-d": true, "--delay": true, "-t": true, "--type": true,
-		"-r": true, "--respawn": true, "-a": true, "--app": true, "-F": true, "--desktop-file": true}
-	skipNext := false
-	for i := 0; i < len(toks); i++ {
-		t := toks[i]
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		if t == "--" {
-			continue
-		}
-		if strings.HasPrefix(t, "-") {
-			if withValue[t] {
-				skipNext = true
-			}
-			continue
-		}
-		if strings.Contains(t, "=") && !strings.HasPrefix(t, "/") {
-			continue // VAR=value for env
-		}
-		base := filepath.Base(t)
-		if wrapper[base] {
-			continue
-		}
-		if strings.HasSuffix(base, ".desktop") || strings.HasPrefix(base, "%") {
-			continue
-		}
-		if base == "sailfish-qml" && i+1 < len(toks) {
-			return "sailfish-qml:" + toks[i+1]
-		}
-		return base
+// packagesList is Android's own list of packages and their user ids.
+func (ix *appIndex) packagesList() string {
+	return filepath.Join(filepath.Dir(ix.androidDir), "system", "packages.list")
+}
+
+// before tells which of two entries stands for the program they both start: a
+// visible one, and then one that starts just the program and nothing in it
+// (the Terminal, not an entry that runs a command in the Terminal). Otherwise
+// the one that was there first.
+func (a *sfApp) before(b *sfApp) bool {
+	if a.hidden != b.hidden {
+		return b.hidden
 	}
-	return ""
+	return !a.prog.args && b.prog.args
 }
 
 func (ix *appIndex) loadDesktop() {
 	ix.byBin = map[string]*sfApp{}
 	ix.sfByID = map[string]*sfApp{}
 	ix.android = map[string]appMeta{}
-	files, _ := filepath.Glob(filepath.Join(appsDir, "*.desktop"))
+	files, _ := filepath.Glob(filepath.Join(ix.sysDir, "*.desktop"))
 	nSystem := len(files)
-	local, _ := filepath.Glob(filepath.Join(userAppsDir(), "*.desktop"))
+	local, _ := filepath.Glob(filepath.Join(ix.userDir, "*.desktop"))
 	files = append(files, local...)
 	for i, p := range files {
 		kv := parseDesktop(p, i >= nSystem)
@@ -204,26 +218,28 @@ func (ix *appIndex) loadDesktop() {
 			ix.android[pkg] = appMeta{Kind: "android", Name: kv["Name"], Icon: kv["Icon"], Desc: pkg}
 			continue
 		}
-		bin := execBinary(kv["Exec"])
-		if bin == "" {
+		exec := splitExec(kv["Exec"])
+		if len(exec) == 0 {
 			continue
 		}
-		a := &sfApp{id: "s:" + base, bin: bin, name: kv["Name"], icon: kv["Icon"],
+		a := &sfApp{id: "s:" + base, prog: programOf(exec), name: kv["Name"], icon: kv["Icon"],
 			hidden: strings.EqualFold(kv["NoDisplay"], "true")}
 		if a.name == "" {
 			a.name = base
 		}
 		ix.sfByID[a.id] = a
-		// A visible entry wins over a hidden one for the same program.
-		if old, ok := ix.byBin[bin]; !ok || (old.hidden && !a.hidden) {
-			ix.byBin[bin] = a
+		if a.prog.key == "" {
+			continue
+		}
+		if old, ok := ix.byBin[a.prog.key]; !ok || a.before(old) {
+			ix.byBin[a.prog.key] = a
 		}
 	}
 }
 
 func (ix *appIndex) loadThirdParty() {
 	tp := map[string]bool{}
-	dirs, _ := filepath.Glob(filepath.Join(androidData(), "*", "*"))
+	dirs, _ := filepath.Glob(filepath.Join(ix.androidDir, "*", "*"))
 	for _, d := range dirs {
 		name := filepath.Base(d)
 		if i := strings.IndexByte(name, '-'); i > 0 {
@@ -303,9 +319,9 @@ func (ix *appIndex) meta(id string) appMeta {
 		return ix.androidMeta(id[2:])
 	case strings.HasPrefix(id, "s:"):
 		if a, ok := ix.sfByID[id]; ok {
-			desc := a.bin
-			if strings.HasPrefix(desc, "sailfish-qml:") {
-				desc = "sailfish-qml " + desc[len("sailfish-qml:"):]
+			desc := a.prog.shown()
+			if desc == "" {
+				desc = id[2:]
 			}
 			return appMeta{Kind: "sailfish", Name: a.name, Icon: a.icon, Desc: desc}
 		}

@@ -38,8 +38,6 @@ type dataWatch struct {
 	t       *dataTracker
 	who     dataWho
 	links   *linkTable
-	list    time.Time // of the package list that is in who
-	index   time.Time // and of the app index
 	saved   time.Time
 	pid     int  // the Android process the container's ids came from
 	full    bool // no room for more counters
@@ -74,11 +72,7 @@ func (w *dataWatch) learnWho(procs *procTable) {
 			}
 		}
 	}
-	file := filepath.Join(filepath.Dir(androidData()), "system", "packages.list")
-	if at := modTime(file); !at.IsZero() && (!at.Equal(w.list) || !procs.ix.dataStamp.Equal(w.index)) {
-		w.list, w.index = at, procs.ix.dataStamp
-		w.who.apps = parsePackagesList(readTrimRaw(file), procs.ix.thirdParty)
-	}
+	w.who.apps = procs.ix.owners
 }
 
 // readData books what was counted since the last time; off is whether the

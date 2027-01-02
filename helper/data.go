@@ -299,30 +299,30 @@ func (m uidMap) inside(uid uint32) int64 {
 	return -1
 }
 
-// parsePackagesList reads Android's list of packages and their user ids. Of
-// packages that share one an app the user installed gives the name.
-func parsePackagesList(s string, thirdParty map[string]bool) map[int64]string {
-	out := map[int64]string{}
+// parsePackagesList reads Android's list of packages and their user ids, and
+// gives the group ids of the apps the user installed, sorted: several packages
+// can share one user id.
+func parsePackagesList(s string, thirdParty map[string]bool) map[int64][]string {
+	out := map[int64][]string{}
 	for _, l := range strings.Split(s, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || !thirdParty[f[0]] {
 			continue
 		}
-		uid, err := strconv.ParseInt(f[1], 10, 64)
-		if err != nil {
-			continue
+		if uid, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+			out[uid] = append(out[uid], "a:"+f[0])
 		}
-		if id := "a:" + f[0]; out[uid] == "" || id < out[uid] {
-			out[uid] = id
-		}
+	}
+	for _, ids := range out {
+		sort.Strings(ids)
 	}
 	return out
 }
 
 type dataWho struct {
 	ids  uidMap
-	apps map[int64]string // by the container's user id
-	host map[uint32]bool  // the phone's own users
+	apps map[int64][]string // by the container's user id (appIndex.owners)
+	host map[uint32]bool    // the phone's own users
 }
 
 // who names the group of a user id. Android's own services, which also load
@@ -337,8 +337,8 @@ func (w dataWho) who(uid uint32) string {
 		}
 		return idDataRest
 	}
-	if id := w.apps[in]; id != "" {
-		return id
+	if ids := w.apps[in]; len(ids) > 0 {
+		return ids[0]
 	}
 	return idAndroidSys
 }
