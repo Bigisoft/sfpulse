@@ -81,6 +81,8 @@ var wrappers = map[string]map[string]bool{
 	"setsid":   set(),
 	"nice":     set("-n", "--adjustment"),
 	"exec":     set(), // in "sh -c"
+
+	"single-instance": set(),
 }
 
 // errands hand over to something their arguments do not tell reliably.

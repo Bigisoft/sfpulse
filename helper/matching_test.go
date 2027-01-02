@@ -52,3 +52,19 @@ func TestScriptIsTheSameFile(t *testing.T) {
 		}
 	}
 }
+
+// single-instance starts the program behind it.
+func TestSingleInstance(t *testing.T) {
+	if p := programOf(splitExec("/usr/bin/single-instance /usr/bin/store-client show")); p.key != "store-client" || !p.args {
+		t.Errorf("program %+v", p)
+	}
+	ix := phoneIndex(t)
+	ix.putEntry(t, "harbour-once", "single-instance /usr/bin/harbour-once")
+	ix.again()
+	tab, proc := fakeTable(t, ix)
+	proc.put(fp{pid: 10, ppid: 1, comm: "single-instance", cmd: "/usr/bin/single-instance|/usr/bin/harbour-once", uid: fakeUser},
+		fp{pid: 11, ppid: 10, comm: "harbour-once", cmd: "/usr/bin/harbour-once", uid: fakeUser})
+	if g := tab.groups(); g[10] != idSystem || g[11] != "s:harbour-once" {
+		t.Errorf("groups %v", g)
+	}
+}
