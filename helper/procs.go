@@ -27,9 +27,10 @@ type procTable struct {
 	cache map[int]*procEntry
 	self  int
 
-	root      string // /proc
-	transient string // where systemd keeps the units that are made for one run
-	reads     int    // files read
+	root      string                 // /proc
+	transient string                 // where systemd keeps the units that are made for one run
+	reads     int                    // files read
+	installed func(unit string) bool // a unit of the user that came with the phone or a package
 
 	ids      uidMap // Android's user ids, and the process they are from
 	idsPid   int
@@ -38,7 +39,8 @@ type procTable struct {
 
 func newProcTable(ix *appIndex) *procTable {
 	return &procTable{ix: ix, cache: map[int]*procEntry{}, self: os.Getpid(), root: "/proc",
-		transient: userRuntime + "/systemd/transient"}
+		transient: userRuntime + "/systemd/transient",
+		installed: func(unit string) bool { return unitFileExists("user", unit) }}
 }
 
 // procStat is what we need from /proc/PID/stat.
@@ -201,7 +203,7 @@ func (t *procTable) scan() []sample {
 	find := func(pid int) *procEntry { return t.cache[pid] }
 	t.learnIDs()
 	for _, n := range news {
-		t.identify(n.pid, n.e, n.args, func() *procEntry { return find(n.e.ppid) })
+		t.identify(n.pid, n.e, n.args, find)
 		if !n.e.unsure {
 			n.e.looks = 0
 		}

@@ -56,6 +56,8 @@ type procEntry struct {
 	passing  bool   // the unit was made for this run only (systemd-run)
 	prestart bool
 
+	starts string // the entry that starts its program, "" if none
+
 	group string // battery / apps group id
 	ev    evidence
 	own   string // the group its own evidence tells, "" for evNone
@@ -109,9 +111,14 @@ func (t *procTable) look(pid int, st procStat) (*procEntry, []string) {
 		}
 	}
 	e.booster, e.app = t.boosterOf(args) // here, as its children are decided by it
+	if e.booster == noBooster {
+		if a := t.ix.entryOf(programOf(jailed(args))); a != nil {
+			e.starts = a.id
+		}
+	}
 	if strings.HasPrefix(e.unit, "user:") {
 		_, err := os.Stat(filepath.Join(t.transient, e.unit[5:]))
-		e.passing = err == nil
+		e.passing = err == nil && !t.installed(e.unit[5:])
 	}
 	return e, args
 }
@@ -133,7 +140,7 @@ func parseUIDs(status string) (uid uint32, same bool) {
 }
 
 // identify decides by the process's own evidence. It reads nothing.
-func (t *procTable) identify(pid int, e *procEntry, args []string, parent func() *procEntry) {
+func (t *procTable) identify(pid int, e *procEntry, args []string, find func(pid int) *procEntry) {
 	e.ev, e.own = evFixed, idSystem
 	switch {
 	case e.kernel, pid == 1, strings.HasPrefix(e.unit, "system:user@"): // the systemd of the phone and of the user
@@ -149,7 +156,7 @@ func (t *procTable) identify(pid int, e *procEntry, args []string, parent func()
 	case len(args) == 0:
 		e.ev, e.own, e.unsure = evNone, "", true // just replaced by another program, or dead
 	default:
-		e.ev, e.own = t.hostApp(e, args, parent)
+		e.ev, e.own = t.hostApp(e, args, find)
 	}
 }
 
@@ -178,13 +185,25 @@ func androidUnnamed(n string) bool {
 	return n == "" || n == "zygote64" || n == "zygote" || n == "<pre-initialized>" || n == "usap64" || n == "usap32"
 }
 
-func (t *procTable) hostApp(e *procEntry, args []string, parent func() *procEntry) (evidence, string) {
+// mainOf is the first process of its unit, as far as its ancestors tell.
+func (e *procEntry) mainOf(find func(pid int) *procEntry) *procEntry {
+	for depth := 0; depth < 64; depth++ {
+		p := find(e.ppid)
+		if p == nil || p.unit != e.unit {
+			break
+		}
+		e = p
+	}
+	return e
+}
+
+func (t *procTable) hostApp(e *procEntry, args []string, find func(pid int) *procEntry) (evidence, string) {
 	base := filepath.Base(args[0])
 	if base == "lipstick" {
 		return evFixed, idHome
 	}
 	if strings.HasPrefix(e.unit, "user:") {
-		if a := t.ix.sfByID["s:"+strings.TrimSuffix(e.unit[5:], ".service")]; a != nil {
+		if a := t.ix.sfByID["s:"+strings.TrimSuffix(e.unit[5:], ".service")]; a != nil && (!a.mine || a.copied || e.mainOf(find).starts == a.id) {
 			return evUnit, a.id
 		}
 	}
@@ -210,7 +229,7 @@ func (t *procTable) hostApp(e *procEntry, args []string, parent func() *procEntr
 		whole = 2
 	}
 	if len(args) == whole && e.full && strings.HasPrefix(args[0], "/") {
-		if b := parent(); b != nil && b.booster == boosterDaemon && b.space == e.space {
+		if b := find(e.ppid); b != nil && b.booster == boosterDaemon && b.space == e.space {
 			if a := t.ix.entryStarting(p.key); a != nil {
 				return evCommand, a.id
 			}

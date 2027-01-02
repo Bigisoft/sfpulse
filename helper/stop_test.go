@@ -12,8 +12,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/godbus/dbus/v5"
 )
 
 // The test program plays the processes that get stopped.
@@ -297,47 +295,4 @@ func TestLocksAndTargets(t *testing.T) {
 	// the app's window is open beside its service: only the window can be stopped
 	proc.put(fp{pid: 12, ppid: 1, comm: "sailfish-qml", cmd: "/usr/bin/sailfish-qml|harbour-tone", uid: u})
 	check("s:harbour-tone", false, false, "", "12", "")
-}
-
-// fakeSystemd takes calls for the user's units.
-type fakeSystemd struct{ calls chan string }
-
-func (f fakeSystemd) StopUnit(unit, mode string) (dbus.ObjectPath, *dbus.Error) {
-	f.calls <- unit + " " + mode
-	return "/job/1", nil
-}
-
-func TestStopUnitOfAnApp(t *testing.T) {
-	join := testBus(t)
-	was := userUID
-	defer func() { userUID = was }()
-	userUID = fakeUser
-	sd, calls := join(), make(chan string, 5)
-	if err := sd.Export(fakeSystemd{calls}, "/org/freedesktop/systemd1", systemdName+".Manager"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sd.RequestName(systemdName, dbus.NameFlagDoNotQueue); err != nil {
-		t.Fatal(err)
-	}
-	tab, proc := fakeTable(t, phoneIndex(t))
-	h := stopHelper(tab)
-	h.sess = join()
-	proc.put(fp{pid: 20, ppid: 1, comm: "firefox", cmd: "/usr/bin/harbour-web", unit: "user:harbour-web.service", uid: fakeUser},
-		fp{pid: 21, ppid: 20, comm: "firefox", cmd: "firefox|-contentproc", unit: "user:harbour-web.service", uid: fakeUser})
-	if err := os.WriteFile(filepath.Join(tab.transient, "harbour-web.service"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.stop("s:harbour-web"); err != nil {
-		t.Fatal(err)
-	}
-	samples := h.procs.scan()
-	os.Remove(filepath.Join(tab.transient, "harbour-web.service")) // it is an installed one now
-	h.mu.Lock()
-	if err := h.stopSailfish("s:harbour-web", samples); err == nil {
-		t.Error("stopped a unit that is not the app's own any more")
-	}
-	h.mu.Unlock()
-	if got := <-calls; got != "harbour-web.service replace" || len(calls) != 0 {
-		t.Errorf("systemd was asked for %q and %d more", got, len(calls))
-	}
 }

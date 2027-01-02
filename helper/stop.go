@@ -1,12 +1,16 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/godbus/dbus/v5"
 )
 
 // Stopping a Sailfish app. What belongs to it was decided in some scan before;
@@ -124,7 +128,7 @@ func (t *procTable) now(pid int) *procEntry {
 		}
 		e, args := t.look(pid, st)
 		seen[pid] = e
-		t.identify(pid, e, args, func() *procEntry { return find(e.ppid) })
+		t.identify(pid, e, args, find)
 		return e
 	}
 	e := find(pid)
@@ -162,6 +166,35 @@ func (h *helper) send(t target, id string, sig syscall.Signal) bool {
 	return h.still(t, id) != nil && p.Signal(sig) == nil
 }
 
+// madeForRun asks systemd whether a unit of the user exists for this run only,
+// so that stopping it stops an app and no service. A file in the right place
+// does not say so: the user can put one there.
+func madeForRun(c *dbus.Conn, unit, file string) (bool, error) {
+	silent := fmt.Errorf("systemd did not answer")
+	if c == nil {
+		return false, silent
+	}
+	var path dbus.ObjectPath
+	if err := busCall(c, systemdName, "/org/freedesktop/systemd1", systemdName+".Manager.GetUnit", unit).Store(&path); err != nil {
+		log.Printf("unit %s: %v", unit, err)
+		return false, silent
+	}
+	get := func(prop string, to interface{}) error {
+		var v dbus.Variant
+		if err := busCall(c, systemdName, path, "org.freedesktop.DBus.Properties.Get", systemdName+".Unit", prop).Store(&v); err != nil {
+			return err
+		}
+		return v.Store(to)
+	}
+	var transient bool
+	var fragment string
+	if err := errors.Join(get("Transient", &transient), get("FragmentPath", &fragment)); err != nil {
+		log.Printf("unit %s: %v", unit, err)
+		return false, silent
+	}
+	return transient && fragment == file, nil
+}
+
 // stopSailfish is called with h.mu held; it releases the lock around slow commands.
 func (h *helper) stopSailfish(id string, samples []sample) error {
 	p := h.planStop(id, samples)
@@ -176,10 +209,17 @@ func (h *helper) stopSailfish(id string, samples []sample) error {
 			continue
 		}
 		var err error
-		sess := h.sess
-		h.unlocked(func() { err = unitAction(sess, scope, unit, "stop") })
+		sess, made := h.sess, false
+		h.unlocked(func() {
+			if made, err = madeForRun(sess, unit, filepath.Join(h.procs.transient, unit)); made {
+				err = unitAction(sess, scope, unit, "stop")
+			}
+		})
 		if err != nil {
 			return err
+		}
+		if !made {
+			return fmt.Errorf("%s belongs to a service and cannot be stopped", h.procs.ix.meta(id).Name)
 		}
 		n++
 	}
