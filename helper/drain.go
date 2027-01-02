@@ -28,6 +28,7 @@ const (
 	drainDays   = 21  // days remembered
 	drainOften  = 0.8 // a value reached on one day in five is normal
 	drainForget = 30 * 24 * 3600
+	drainFirst  = "2027-01-01" // no day since which apps are told apart is before this
 
 	appStart, appFloor, appStuck = 0.5, 0.2, 0.9  // share of one processor core
 	batStart, batFloor, batBad   = 5.0, 3.0, 10.0 // % per hour
@@ -121,7 +122,7 @@ func (d *drainWatch) limit(id string, days []drainDay, today string) float64 {
 	l := appLimit(id, days, today)
 	n := 0
 	for _, x := range days {
-		if x.Day >= d.since && x.Day != today && x.Runs > 0 {
+		if d.since >= drainFirst && x.Day >= d.since && x.Day != today && x.Runs > 0 {
 			n++
 		}
 	}
@@ -243,7 +244,8 @@ func (d *drainWatch) minute(m drainMinute) []drainFinding {
 	}
 	var out []drainFinding
 	day := localTime(m.now).Format("2006-01-02")
-	if d.since == "" || d.since > day { // new, or the clock was ahead
+	// new, or the clock was ahead or not set yet; a clock that is not set now tells nothing
+	if day >= drainFirst && (d.since < drainFirst || d.since > day) {
 		d.since = day
 		if err := os.WriteFile(d.sinceFile(), []byte(day+"\n"), 0600); err != nil {
 			log.Printf("drain: saving: %v", err)

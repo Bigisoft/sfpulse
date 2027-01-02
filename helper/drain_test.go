@@ -317,7 +317,7 @@ func TestDrainLevelNotRead(t *testing.T) {
 // Sailfish OS. The limits learned from that must not warn about the same use
 // under the app's own name; higher ones stay.
 func TestDrainLearnedBeforeAppsGotAllTheirUse(t *testing.T) {
-	at := func(day, hour int) int64 { return time.Date(2026, 3, day, hour, 0, 0, 0, time.Local).Unix() }
+	at := func(day, hour int) int64 { return time.Date(2027, 3, day, hour, 0, 0, 0, time.Local).Unix() }
 	path := filepath.Join(t.TempDir(), "drain.json")
 	old := drainState{Apps: map[string]*drainApp{"quiet": {}, "busy": {}}}
 	for i := 1; i <= 20; i++ {
