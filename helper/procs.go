@@ -46,6 +46,7 @@ type procStat struct {
 	comm   string
 	ppid   int
 	kernel bool   // a kernel thread
+	dead   bool   // only its number is left
 	ticks  uint64 // utime + stime
 	start  uint64
 	rssKb  uint64
@@ -68,6 +69,7 @@ func parseStat(b []byte) (p procStat, ok bool) {
 		n, _ := strconv.ParseUint(f[i], 10, 64)
 		return n
 	}
+	p.dead = f[0] == "Z" || f[0] == "X"
 	p.ppid = int(num(1))
 	p.kernel = num(6)&pfKthread != 0
 	p.ticks = num(11) + num(12)

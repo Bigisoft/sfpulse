@@ -3,12 +3,9 @@ package main
 import (
 	"fmt"
 	"log"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
-	"time"
 )
 
 const attachCmd = "/usr/sbin/appsupport-attach"
@@ -18,29 +15,6 @@ var pkgRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`)
 // isAppGroup: groups shown on the Apps tab.
 func isAppGroup(id string) bool {
 	return strings.HasPrefix(id, "a:") || strings.HasPrefix(id, "s:") || id == idAndroidSys
-}
-
-// locked: groups that are never stopped, whatever the UI asks.
-func (h *helper) locked(id string) bool {
-	switch {
-	case id == idHome, id == idSelf, id == idAndroidSys, id == idSystem, id == idScreen, id == idStandby:
-		return true
-	case strings.HasPrefix(id, "a:"):
-		pkg := id[2:]
-		return protectedPackages[pkg] || !h.procs.ix.thirdParty[pkg]
-	case strings.HasPrefix(id, "s:"):
-		for _, e := range h.procs.cache {
-			if e.group == id && e.prestart {
-				return true // kept running by the system (Phone)
-			}
-		}
-		return false
-	}
-	return true
-}
-
-func (h *helper) stoppable(id string) bool {
-	return (strings.HasPrefix(id, "a:") || strings.HasPrefix(id, "s:")) && !h.locked(id)
 }
 
 type appJSON struct {
@@ -53,6 +27,8 @@ type appJSON struct {
 	CPU    float64 `json:"cpu"`
 	MemKb  int64   `json:"memKb"`
 	Locked bool    `json:"locked"`
+	// locked because only its installed service runs, which Services can stop
+	Service bool `json:"service"`
 }
 
 type appsJSON struct {
@@ -99,8 +75,9 @@ func (h *helper) appsReply(sortBy string) appsJSON {
 	for id, gl := range groups {
 		m := h.procs.ix.meta(id)
 		mem := h.pss.memKb(gl.procs, &budget)
+		locked, service := h.lock(id)
 		rep.Apps = append(rep.Apps, appJSON{ID: id, Kind: m.Kind, Name: m.Name, Icon: m.Icon, PID: gl.mainPID,
-			Procs: len(gl.procs), CPU: round1(gl.cpu), MemKb: int64(mem), Locked: h.locked(id)})
+			Procs: len(gl.procs), CPU: round1(gl.cpu), MemKb: int64(mem), Locked: locked, Service: service})
 	}
 	sort.Slice(rep.Apps, func(i, j int) bool {
 		a, b := rep.Apps[i], rep.Apps[j]
@@ -127,6 +104,7 @@ type detailJSON struct {
 	Running   bool    `json:"running"`
 	Stoppable bool    `json:"stoppable"`
 	Locked    bool    `json:"locked"`
+	Service   bool    `json:"service"` // as in Apps
 	Pct       float64 `json:"pct"`
 	Mah       float64 `json:"mah"`
 	Fg        int64   `json:"fg"`
@@ -171,7 +149,7 @@ func (h *helper) detailReply(id string) detailJSON {
 			rep.Conns = h.countConns(id, gl.procs)
 		}
 	}
-	rep.Locked = h.locked(id)
+	rep.Locked, rep.Service = h.lock(id)
 	rep.Stoppable = rep.Running && h.stoppable(id)
 	if strings.HasPrefix(id, "a:") {
 		if on, known := h.boot.state(id[2:]); known {
@@ -265,7 +243,7 @@ func (h *helper) stopApp(id string) error {
 		return err
 	case strings.HasPrefix(id, "a:"):
 		if !h.stoppable(id) {
-			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)
+			return h.refusal(id)
 		}
 		h.mu.Unlock()
 		defer h.mu.Lock()
@@ -273,59 +251,9 @@ func (h *helper) stopApp(id string) error {
 		return h.sleep.put([]string{id[2:]})
 	case strings.HasPrefix(id, "s:"):
 		if !h.stoppable(id) {
-			return fmt.Errorf("%s is a system component and cannot be stopped", h.procs.ix.meta(id).Name)
+			return h.refusal(id)
 		}
-		type target struct {
-			pid   int
-			start uint64
-		}
-		var ts []target
-		for _, p := range samples {
-			// only the user's own processes of this app, never root or system ones
-			if p.e.group == id && p.e.uid == userUID && p.pid > 1 && p.pid != h.procs.self && !p.e.android &&
-				usersProcess(p.pid, p.e.start) {
-				ts = append(ts, target{p.pid, p.e.start})
-			}
-		}
-		if len(ts) == 0 {
-			return fmt.Errorf("not running")
-		}
-		for _, t := range ts {
-			_ = syscall.Kill(t.pid, syscall.SIGTERM)
-		}
-		log.Printf("stop %s: SIGTERM to %d processes", id, len(ts))
-		go func() {
-			time.Sleep(4 * time.Second)
-			for _, t := range ts {
-				if usersProcess(t.pid, t.start) {
-					_ = syscall.Kill(t.pid, syscall.SIGKILL)
-				}
-			}
-		}()
-		return nil
+		return h.stopSailfish(id, samples)
 	}
 	return fmt.Errorf("%s cannot be stopped", id)
-}
-
-// usersProcess looks again right before a signal: the scan remembers whose a
-// process was when it was first seen, and it may have become root's since.
-func usersProcess(pid int, start uint64) bool {
-	status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
-	if uid, same := parseUIDs(string(status)); uid != userUID || !same {
-		return false
-	}
-	now, err := readStatStart(pid)
-	return err == nil && now == start
-}
-
-func readStatStart(pid int) (uint64, error) {
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, err
-	}
-	st, ok := parseStat(b)
-	if !ok {
-		return 0, fmt.Errorf("bad stat")
-	}
-	return st.start, nil
 }
