@@ -46,7 +46,7 @@ func readEdge(at int64) edge {
 func (h *helper) busiest(cpu map[string]float64) []nightApp {
 	out := []nightApp{}
 	for id, s := range cpu {
-		if s >= busySecs && id != idSelf {
+		if s >= busySecs {
 			m := h.procs.ix.meta(id)
 			out = append(out, nightApp{ID: id, Name: m.Name, Icon: m.Icon, Kind: m.Kind, Secs: math.Round(s)})
 		}

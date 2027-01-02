@@ -197,14 +197,14 @@ func TestPackagesList(t *testing.T) {
 		"com.android.shared 10003 0 x\norg.tool 10003 0 x\ncom.android.phone 1001 0 x\nbad\n"
 	third := map[string]bool{"org.chat": true, "org.a": true, "org.b": true, "org.tool": true}
 	got := parsePackagesList(list, third)
-	want := map[int64]string{10001: "a:org.chat", 10002: "a:org.a", 10003: "a:org.tool"}
+	want := map[int64][]string{10001: {"a:org.chat"}, 10002: {"a:org.a", "a:org.b"}, 10003: {"a:org.tool"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %v", got)
 	}
 }
 
 func TestDataWho(t *testing.T) {
-	w := dataWho{ids: parseUidMap("0 500000 99999\n"), apps: map[int64]string{10001: "a:org.chat"}}
+	w := dataWho{ids: parseUidMap("0 500000 99999\n"), apps: map[int64][]string{10001: {"a:org.chat", "a:org.chat.extra"}}}
 	early := dataWho{host: parsePasswd("root:x:0:0::/:/bin/sh\nuser:x:100000:100000::/home/user:/bin/sh\n")}
 	for uid, want := range map[uint32]string{510001: "", 0: idDataRest, 100000: idDataRest, 65534: idDataRest} {
 		if got := early.who(uid); got != want {

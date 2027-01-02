@@ -160,7 +160,7 @@ Rules of the tab idiom (copied from Clock):
 - Same `UsageDelegate`. Value = memory, secondary = CPU (or the other way round after "Sort by CPU"). Heaviest first; the helper sorts, the UI only displays.
 - Header: count as `SectionHeader`, then two summary meters (total CPU, memory used of total) built from the same track/fill rectangles as the rows.
 - **Tap a row** opens its `ContextMenu` (`onClicked: openMenu()`): "Stop" and "Details". Stop shows the undo bar for 5 s ("Stopping Instagram", tap to undo), then calls `StopApp`. For Android apps the bar carries one more line, "Stays asleep until you open it, with no notifications until then": a stopped Android app is kept asleep by the helper until the user opens it (README, "Keeping stopped Android apps asleep"). Undo cancels before anything is sent, so it needs no restore. A modal dialog for every kill would feel foreign and slow. The bar is Pulse's own `ConfirmBar` (one on the main page, `app.confirm(text, fn, args)`, one on the detail page), not Silica's remorse: on the tabbed main page `Remorse.popupAction`'s countdown could end without running its action and then stay stuck, a row remorse leaves an empty row, and a closure made in a context menu fails once the menu is destroyed, so the bar takes one of the app's functions plus its arguments. A tab change or leaving the page runs a waiting action at once.
-- **Protected** apps (lipstick / Home screen, the Pulse app itself, App Support core): `icon-s-secure` after the name, and the menu shows a `MenuLabel` "System component, cannot be stopped" in place of Stop. The row is not greyed out; it is still informative.
+- **Protected** apps (lipstick / Home screen, the Pulse app itself, App Support core): `icon-s-secure` after the name, and the menu shows a `MenuLabel` "System component, cannot be stopped" in place of Stop. An app of which only its installed service runs (`service` in the reply) is locked too, with "Runs as a service, see Services". The row is not greyed out; it is still informative.
 - **Pulley**: "Sort by CPU" / "Sort by memory", "Stop all Android apps" (undo bar, calls `StopApp` with `"a:*"`).
 - **Empty**: `ViewPlaceholder` "No apps running".
 - Stopping animates the row away via the model sync (row removed on the next refresh); no fake optimistic removal.
@@ -323,7 +323,7 @@ Any program of the user that reaches the session bus can call these methods. So 
 
 Conventions that matter for the UI:
 
-- **Ids**: `a:<android package>`, `s:<sailfish executable or desktop name>`, `sys:<process>`, plus the fixed ids `screen`, `standby`, `system`. Services: `<scope>:<unit>` with scope `system` or `user`. The same id is used across all methods, so Battery, Apps, Network and Detail can be cross-linked.
+- **Ids**: `a:<android package>`, `s:<name of the launcher entry>`, `sys:<process>` (Network only), plus the fixed ids `screen`, `standby`, `system`. Services: `<scope>:<unit>` with scope `system` or `user`. The same id is used across all methods, so Battery, Apps, Network and Detail can be cross-linked.
 - **kind**: `android`, `sailfish`, `system`, `screen`, `standby`.
 - **icon**: absolute file path, or a theme icon name without the `image://theme/` prefix, or `""` (the UI then shows `icon-m-android` / `icon-m-sailfish`). Names starting with `icon-m-` are treated as monochrome and tinted. For Android apps send the `Icon=` path from the `apkd_launcher_*.desktop` file whose `X-apkd-packageName` matches; for Sailfish apps the `.desktop` `Icon=` value as is.
 - **Rows go into a QML ListModel**: every row of a list must carry every field, always with the same type (number stays number, bool stays bool, missing text is `""`, never `null`), and rows must not contain arrays or objects. The first row fixes the roles; a field that is absent there is silently dropped for all later rows. (`conns` under Network is the one nested list, and the UI flattens it before it reaches a model.)
@@ -352,7 +352,8 @@ Battery() ->
 Apps(sort)            sort = "mem" | "cpu" (the skeleton still calls Apps with no argument) ->
 { "ok": true, "cpuPct": 23.5, "memUsedKb": 5210000, "memTotalKb": 11800000,
   "apps": [ { "id": "...", "kind": "android", "name": "Instagram", "icon": "...",
-              "pid": 14210, "procs": 3, "cpu": 12.4, "memKb": 612000, "locked": false } ] }
+              "pid": 14210, "procs": 3, "cpu": 12.4, "memKb": 612000, "locked": false,
+              "service": false } ] }      // locked because only its installed service runs; Detail has it too
 
 Network() ->
 { "ok": true,
@@ -407,6 +408,26 @@ Temperatures()                   -> { ok, hottest: item, groups: [id], groupName
 The helper must refuse to stop or disable anything it reports as `locked`, whatever the UI sends: the lock icon is a display of the rule, not the rule.
 
 String arguments from QML look like `[{ "type": "s", "value": id }]`, booleans `{ "type": "b", "value": on }`.
+
+### Whose a process is
+
+`helper/identify.go` decides; the first that fits wins.
+
+| | What tells it | Result |
+|---|---|---|
+| 1 | Pulse's own service; a kernel thread; the systemd of the phone and of the user (`user@.service` itself); `lipstick`; for Android the user id of the process, looked up in Android's package list. The numbers of the container come from `uid_map`. Only packages the user installed count. If packages share a user id, the process name picks one of them, and if nobody has the id (isolated processes) it decides alone. | Pulse, Sailfish OS, Home screen, the Android app or Android system |
+| 2 | A systemd user unit named like a launcher entry. An entry the user made must also start the unit's main process, unless it is a copy of one of the system | that entry |
+| 3 | `firejail` whose command after `--` is the program of an entry | that entry |
+| 4 | The command line: the program of an entry, or the script an interpreter runs. An interpreter or a wrapper (`python3`, `sh`, `env`, `invoker`) is never an app's program. If a booster had to cut the line, the only entry that starts like it. | that entry |
+| 5 | The nearest ancestor that 1 to 4 tell something about. Not past the home screen, systemd or a booster. What runs in the Terminal is the Terminal. | the ancestor's app |
+| 6 | Nothing | Sailfish OS |
+
+- **Boosters** wait, and then become an app in the same process. Until then they are Sailfish OS, with their daemon and its sandbox, also the ones that wait for one app only (`--application=`). Otherwise Browser, Mail and Camera would always look as if they ran. What comes out of a booster for one app is that app.
+- **Again**: a process is looked at again when its name or parent changes or the launcher entries or packages were read again, and up to three times while it has no name yet. Names of kernel threads change all the time and do not count. Otherwise a scan reads `/proc/PID/stat` of each process and nothing else; `TestScanReads` holds that.
+- **The user's own entries** (`~/.local/share/applications`) never make a part of the system an app. They match a program outside `/usr`, `/bin`, `/lib` and `/etc` at the place they name, one called `harbour-...`, a `sailfish-qml` app, or one that an entry of the system starts too. Cost: an own entry for another program in `/usr/bin` is not listed; it counts as what started it.
+- **Entries**: several can start one program. A visible one counts, then one that starts the program without arguments, then the first by name. Files are read again when their size or time changes.
+- **Battery**: when a process changes its group, its time up to then stays with the old one.
+- **Stop** (`helper/stop.go`): see README. Only processes whose user ids are all the user's; never what is fixed (1) or started with `-prestart`. A unit is stopped through systemd only if it has no installed unit file and systemd says `Transient` and a `FragmentPath` in the user's `transient` directory; without an answer nothing is stopped. In an installed unit: if Services can stop it, it is stopped there and the app says so; otherwise only the process that a visible entry starts gets a signal.
 
 ## 13. Pitfalls found while grounding this
 

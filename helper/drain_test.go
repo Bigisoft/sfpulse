@@ -312,3 +312,37 @@ func TestDrainLevelNotRead(t *testing.T) {
 		}
 	}
 }
+
+// What an app is known to use was learned when much of it still counted as
+// Sailfish OS. The limits learned from that must not warn about the same use
+// under the app's own name; higher ones stay.
+func TestDrainLearnedBeforeAppsGotAllTheirUse(t *testing.T) {
+	at := func(day, hour int) int64 { return time.Date(2027, 3, day, hour, 0, 0, 0, time.Local).Unix() }
+	path := filepath.Join(t.TempDir(), "drain.json")
+	old := drainState{Apps: map[string]*drainApp{"quiet": {}, "busy": {}}}
+	for i := 1; i <= 20; i++ {
+		day := time.Unix(at(i, 12), 0).Format("2006-01-02")
+		old.Apps["quiet"].Days = append(old.Apps["quiet"].Days, drainDay{Day: day, Max: 0.01, Sum: 0.1, Runs: 10})
+		old.Apps["busy"].Days = append(old.Apps["busy"].Days, drainDay{Day: day, Max: 0.28, Sum: 2, Runs: 10})
+	}
+	old.Apps["quiet"].Seen, old.Apps["busy"].Seen = at(20, 20), at(20, 20)
+	if err := writeJSONAtomic(path, old); err != nil {
+		t.Fatal(err)
+	}
+	d := &drainTest{t: t, now: at(21, 1), drainWatch: newDrainWatch(path)}
+	d.run(35, "quiet", 0.3, 1)
+	d.run(35, "busy", 0.7, 1) // normal for it, above what a new app may use
+	d.want()
+	d.run(60, "quiet", 0.6, 1)
+	d.want("quiet")
+
+	// the date survives a restart, and after a week the learned limits count
+	for day := 22; day <= 28; day++ {
+		d = &drainTest{t: t, now: at(day, 1), drainWatch: newDrainWatch(path)}
+		d.run(35, "quiet", 0.02, 1)
+		d.want()
+	}
+	d = &drainTest{t: t, now: at(29, 1), drainWatch: newDrainWatch(path)}
+	d.run(35, "quiet", 0.3, 1)
+	d.want("quiet")
+}

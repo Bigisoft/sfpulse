@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
+	"path/filepath"
 	"sync"
 )
 
@@ -26,6 +28,7 @@ const (
 	drainDays   = 21  // days remembered
 	drainOften  = 0.8 // a value reached on one day in five is normal
 	drainForget = 30 * 24 * 3600
+	drainFirst  = "2027-01-01" // no day since which apps are told apart is before this
 
 	appStart, appFloor, appStuck = 0.5, 0.2, 0.9  // share of one processor core
 	batStart, batFloor, batBad   = 5.0, 3.0, 10.0 // % per hour
@@ -84,7 +87,8 @@ type drainWatch struct {
 	path     string
 	st       drainState
 	app, bat drainSpan
-	appToday bool // an app was found in the present battery stretch
+	since    string // the first day apps were told apart as they are now
+	appToday bool   // an app was found in the present battery stretch
 }
 
 func newDrainWatch(path string) *drainWatch {
@@ -92,6 +96,7 @@ func newDrainWatch(path string) *drainWatch {
 	if err := readJSONFile(path, &d.st); err != nil {
 		d.st = drainState{}
 	}
+	d.since = readTrim(d.sinceFile())
 	if d.st.Apps == nil {
 		d.st.Apps = map[string]*drainApp{}
 	}
@@ -104,6 +109,27 @@ func newDrainWatch(path string) *drainWatch {
 		d.st.Warned = map[string]string{}
 	}
 	return d
+}
+
+// sinceFile holds the day since. What was learned before is too low for an app
+// that had much of its use counted as Sailfish OS. It is a file of its own, so
+// that drain.json stays as it was.
+func (d *drainWatch) sinceFile() string { return filepath.Join(filepath.Dir(d.path), "drain-since") }
+
+// limit is appLimit, but not below the start limit as long as the days since
+// are too few to know better.
+func (d *drainWatch) limit(id string, days []drainDay, today string) float64 {
+	l := appLimit(id, days, today)
+	n := 0
+	for _, x := range days {
+		if d.since >= drainFirst && x.Day >= d.since && x.Day != today && x.Runs > 0 {
+			n++
+		}
+	}
+	if n < drainKnown {
+		return math.Max(l, appStart)
+	}
+	return l
 }
 
 func (d *drainWatch) save() {
@@ -218,6 +244,13 @@ func (d *drainWatch) minute(m drainMinute) []drainFinding {
 	}
 	var out []drainFinding
 	day := localTime(m.now).Format("2006-01-02")
+	// new, or the clock was ahead or not set yet; a clock that is not set now tells nothing
+	if day >= drainFirst && (d.since < drainFirst || d.since > day) {
+		d.since = day
+		if err := os.WriteFile(d.sinceFile(), []byte(day+"\n"), 0600); err != nil {
+			log.Printf("drain: saving: %v", err)
+		}
+	}
 	found := func(f drainFinding) {
 		if !d.st.Off && d.st.Warned[f.id] != day {
 			d.st.Warned[f.id] = day
@@ -237,7 +270,7 @@ func (d *drainWatch) minute(m drainMinute) []drainFinding {
 				a = &drainApp{}
 				d.st.Apps[id] = a
 			}
-			share, limit := cpu/s.secs, appLimit(id, a.Days, day)
+			share, limit := cpu/s.secs, d.limit(id, a.Days, day)
 			if share >= limit {
 				d.appToday = true
 				found(drainFinding{id: id, cpu: cpu, secs: s.secs, until: m.now})

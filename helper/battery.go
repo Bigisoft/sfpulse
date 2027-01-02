@@ -505,6 +505,34 @@ func (r *recorder) recentMa() float64 {
 	return q / dt * 3600
 }
 
+// ticksByGroup gives the processor time each group used since the last call,
+// the groups that have a process, and the sum. A process that changed its group
+// in between leaves with each what it used there.
+func (r *recorder) ticksByGroup(samples []sample) (ticks map[string]float64, live map[string]bool, all float64) {
+	ticks, live = map[string]float64{}, map[string]bool{}
+	marks := make(map[int]cpuMark, len(samples))
+	for _, p := range samples {
+		marks[p.pid] = cpuMark{start: p.e.start, ticks: p.ticks}
+		live[p.e.group] = true
+		from := uint64(0) // started since: all of its time counts
+		if m, ok := r.prevTicks[p.pid]; ok && m.start == p.e.start {
+			from = m.ticks
+		}
+		if r.prevTicks != nil && p.e.start > 0 {
+			for _, s := range append(p.e.spent, spell{p.e.group, p.ticks}) {
+				if s.upTo > from {
+					ticks[s.group] += float64(s.upTo - from)
+					all += float64(s.upTo - from)
+					from = s.upTo
+				}
+			}
+		}
+		p.e.spent = nil
+	}
+	r.prevTicks = marks
+	return ticks, live, all
+}
+
 // minute does the once-a-minute work: battery, screen, CPU per group.
 // b is a full battery reading taken just before, outside the lock.
 func (h *helper) minute(b batReading) {
@@ -515,28 +543,10 @@ func (h *helper) minute(b batReading) {
 	samples := h.procs.scan()
 	screenSecs := r.screen.take(now)
 
-	// CPU ticks per group since the last minute sample
-	groupTicks := map[string]float64{}
-	live := map[string]bool{}
-	var allTicks float64
-	newTicks := make(map[int]cpuMark, len(samples))
-	for _, p := range samples {
-		newTicks[p.pid] = cpuMark{start: p.e.start, ticks: p.ticks}
-		live[p.e.group] = true
-		if m, ok := r.prevTicks[p.pid]; ok && m.start == p.e.start && p.ticks >= m.ticks {
-			d := float64(p.ticks - m.ticks)
-			groupTicks[p.e.group] += d
-			allTicks += d
-		} else if r.prevTicks != nil && p.e.start > 0 {
-			// started since the last sample: count all of its CPU time
-			groupTicks[p.e.group] += float64(p.ticks)
-			allTicks += float64(p.ticks)
-		}
-	}
 	hadPrev := r.prevTicks != nil && !r.prevMono.IsZero()
 	awake := nowT.Sub(r.prevMono).Seconds()
 	wallDt := float64(now - r.st.LastTime)
-	r.prevTicks = newTicks
+	groupTicks, live, allTicks := r.ticksByGroup(samples)
 	r.prevMono = nowT
 	avgMa := 0.0
 	if r.curN > 0 {

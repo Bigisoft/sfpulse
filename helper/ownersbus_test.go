@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -274,26 +273,5 @@ func TestOwnersOnBus(t *testing.T) {
 	own(second)
 	if _, now, ok := o.changed(next()); !ok || now != second.Names()[0] {
 		t.Error("the new owner is not followed")
-	}
-}
-
-func TestUsersProcess(t *testing.T) {
-	was := userUID
-	defer func() { userUID = was }()
-	pid := syscall.Getpid()
-	start, err := readStatStart(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	userUID = uint32(os.Getuid())
-	if !usersProcess(pid, start) {
-		t.Error("the user's own process")
-	}
-	if usersProcess(pid, start+1) {
-		t.Error("another process with the same number")
-	}
-	userUID++
-	if usersProcess(pid, start) {
-		t.Error("a process of somebody else")
 	}
 }

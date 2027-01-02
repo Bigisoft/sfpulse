@@ -2,8 +2,8 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,18 +13,6 @@ import (
 const clkTck = 100 // USER_HZ on this kernel (getconf CLK_TCK)
 
 var pageKb = uint64(os.Getpagesize() / 1024)
-
-// procEntry is what we know about one process; kept while it lives.
-type procEntry struct {
-	start    uint64 // starttime from /proc/PID/stat, tells a reused pid apart
-	group    string // battery / apps group id
-	unit     string // "system:x.service" or "user:x.service", "" if none
-	uid      uint32
-	comm     string
-	android  bool // runs inside App Support
-	prestart bool
-	recheck  bool // Android process that was not named yet when first seen
-}
 
 // sample is one process in one scan.
 type sample struct {
@@ -39,49 +27,95 @@ type procTable struct {
 	ix    *appIndex
 	cache map[int]*procEntry
 	self  int
+
+	root      string                 // /proc
+	transient string                 // where systemd keeps the units that are made for one run
+	reads     int                    // files read
+	installed func(unit string) bool // a unit of the user that came with the phone or a package
+	refused   func(unit string) bool // one that the Services tab does not stop
+
+	ids      uidMap // Android's user ids, and the process they are from
+	idsPid   int
+	idsStart uint64
 }
 
 func newProcTable(ix *appIndex) *procTable {
-	return &procTable{ix: ix, cache: map[int]*procEntry{}, self: os.Getpid()}
+	return &procTable{ix: ix, cache: map[int]*procEntry{}, self: os.Getpid(), root: "/proc",
+		transient: userRuntime + "/systemd/transient",
+		installed: func(unit string) bool { return unitFileExists("user", unit) },
+		refused:   func(unit string) bool { return serviceLocked("user", unit, readAddons(reposDir)) }}
 }
 
-// parseStat reads the fields we need from /proc/PID/stat.
-func parseStat(b []byte) (comm string, ppid int, ticks, start, rss uint64, ok bool) {
+// procStat is what we need from /proc/PID/stat.
+type procStat struct {
+	comm   string
+	ppid   int
+	kernel bool   // a kernel thread
+	dead   bool   // only its number is left
+	ticks  uint64 // utime + stime
+	start  uint64
+	rssKb  uint64
+}
+
+const pfKthread = 0x200000 // PF_KTHREAD in the kernel's flags of a task
+
+func parseStat(b []byte) (p procStat, ok bool) {
 	o := bytes.IndexByte(b, '(')
 	c := bytes.LastIndexByte(b, ')')
 	if o < 0 || c < o {
 		return
 	}
-	comm = string(b[o+1 : c])
+	p.comm = string(b[o+1 : c])
 	f := strings.Fields(string(b[c+1:]))
 	if len(f) < 22 {
 		return
 	}
-	pp, _ := strconv.Atoi(f[1])
-	ut, _ := strconv.ParseUint(f[11], 10, 64)
-	st, _ := strconv.ParseUint(f[12], 10, 64)
-	sta, _ := strconv.ParseUint(f[19], 10, 64)
-	rs, _ := strconv.ParseUint(f[21], 10, 64)
-	return comm, pp, ut + st, sta, rs * pageKb, true
+	num := func(i int) uint64 {
+		n, _ := strconv.ParseUint(f[i], 10, 64)
+		return n
+	}
+	p.dead = f[0] == "Z" || f[0] == "X"
+	p.ppid = int(num(1))
+	p.kernel = num(6)&pfKthread != 0
+	p.ticks = num(11) + num(12)
+	p.start = num(19)
+	p.rssKb = num(21) * pageKb
+	return p, true
+}
+
+// maxProcFile caps what is read of one file in /proc: a command line can be
+// megabytes long, and what tells whose it is stands at its beginning.
+const maxProcFile = 64 << 10
+
+func readProc(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxProcFile))
+	if err != nil {
+		return nil
+	}
+	return b
 }
 
 func cmdlineArgs(pid int) []string {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil || len(b) == 0 {
+	b := readProc("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	return splitCmdline(b)
+}
+
+func splitCmdline(b []byte) []string {
+	if b = bytes.TrimRight(b, "\x00"); len(b) == 0 {
 		return nil
 	}
-	b = bytes.TrimRight(b, "\x00")
 	return strings.Split(string(b), "\x00")
 }
 
-// cgroupInfo returns the systemd unit of a process and whether it lives in
-// the App Support container.
-func cgroupInfo(pid int) (unit string, android bool) {
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
-	if err != nil {
-		return "", false
-	}
-	for _, l := range strings.Split(string(b), "\n") {
+// parseCgroup reads from /proc/PID/cgroup the systemd unit of a process and
+// whether it lives in the App Support container.
+func parseCgroup(text string) (unit string, android bool) {
+	for _, l := range strings.Split(text, "\n") {
 		if strings.Contains(l, "appsupport@") {
 			android = true
 		}
@@ -100,6 +134,9 @@ func cgroupInfo(pid int) (unit string, android bool) {
 			p := parts[i]
 			if strings.HasSuffix(p, ".service") || strings.HasSuffix(p, ".scope") {
 				if strings.HasSuffix(p, ".scope") {
+					if p == "init.scope" && i > 0 && strings.HasPrefix(parts[i-1], "user@") {
+						unit = "system:" + parts[i-1] // the user's systemd itself
+					}
 					break
 				}
 				if user && strings.HasPrefix(p, "user@") {
@@ -127,64 +164,11 @@ func procUID(pid int) uint32 {
 	return 0
 }
 
-// Android process names that are not a package yet (fresh zygote forks).
-func androidUnnamed(n string) bool {
-	return n == "" || n == "zygote64" || n == "zygote" || n == "<pre-initialized>" || n == "usap64" || n == "usap32"
-}
-
-func (t *procTable) classify(pid int, comm string) *procEntry {
-	e := &procEntry{comm: comm}
-	e.unit, e.android = cgroupInfo(pid)
-	e.uid = procUID(pid)
-	args := cmdlineArgs(pid)
-	switch {
-	case pid == t.self:
-		e.group = idSystem
-	case len(args) == 0:
-		e.group = idSystem // kernel thread
-	case e.android:
-		name := strings.TrimSpace(args[0])
-		if androidUnnamed(name) {
-			e.recheck = name != "zygote64" && name != "zygote"
-			e.group = idAndroidSys
-			break
-		}
-		pkg := name
-		if i := strings.IndexByte(pkg, ':'); i > 0 {
-			pkg = pkg[:i]
-		}
-		if t.ix.thirdParty[pkg] {
-			e.group = "a:" + pkg
-		} else {
-			e.group = idAndroidSys
-		}
-	default:
-		base := filepath.Base(args[0])
-		key := base
-		if base == "sailfish-qml" && len(args) > 1 {
-			key = "sailfish-qml:" + args[1]
-		}
-		for _, a := range args[1:] {
-			if a == "-prestart" {
-				e.prestart = true
-			}
-		}
-		if base == "lipstick" {
-			e.group = idHome
-		} else if a, ok := t.ix.byBin[key]; ok {
-			e.group = a.id
-		} else {
-			e.group = idSystem
-		}
-	}
-	return e
-}
-
-// scan reads every process once: one stat file each, plus cmdline and
-// cgroup for processes not seen before.
+// scan reads every process once: one stat file each, and more only of those
+// not seen before or changed since.
 func (t *procTable) scan() []sample {
 	t.ix.refresh(false)
-	d, err := os.Open("/proc")
+	d, err := os.Open(t.root)
 	if err != nil {
 		return nil
 	}
@@ -192,6 +176,12 @@ func (t *procTable) scan() []sample {
 	d.Close()
 	out := make([]sample, 0, len(names))
 	seen := make(map[int]bool, len(names))
+	type looked struct {
+		pid  int
+		e    *procEntry
+		args []string
+	}
+	var news []looked
 	for _, n := range names {
 		if n[0] < '0' || n[0] > '9' {
 			continue
@@ -200,27 +190,50 @@ func (t *procTable) scan() []sample {
 		if err != nil {
 			continue
 		}
-		b, err := os.ReadFile("/proc/" + n + "/stat")
-		if err != nil {
-			continue
-		}
-		comm, ppid, ticks, start, rss, ok := parseStat(b)
+		st, ok := parseStat(t.read(pid, "stat"))
 		if !ok {
 			continue
 		}
 		e := t.cache[pid]
-		if e == nil || e.start != start || e.recheck {
-			e = t.classify(pid, comm)
-			e.start = start
+		same := e != nil && e.start == st.start
+		// the kernel's workers are renamed for every piece of work
+		changed := !same || !e.kernel && (e.comm != st.comm || e.ppid != st.ppid || e.gen != t.ix.gen)
+		if changed || e.looks > 0 {
+			old := e
+			var args []string
+			e, args = t.look(pid, st)
+			e.looks = looksForName
+			if same {
+				e.group, e.ticks, e.spent, e.asked = old.group, old.ticks, old.spent, old.asked
+				if !changed {
+					e.looks = old.looks - 1
+				}
+			}
 			t.cache[pid] = e
+			news = append(news, looked{pid, e, args})
 		}
 		seen[pid] = true
-		out = append(out, sample{pid: pid, ppid: ppid, ticks: ticks, rssKb: rss, e: e})
+		out = append(out, sample{pid: pid, ppid: st.ppid, ticks: st.ticks, rssKb: st.rssKb, e: e})
 	}
 	for pid := range t.cache {
 		if !seen[pid] {
 			delete(t.cache, pid)
 		}
+	}
+	find := func(pid int) *procEntry { return t.cache[pid] }
+	t.learnIDs()
+	for _, n := range news {
+		t.identify(n.pid, n.e, n.args, find)
+		if !n.e.unsure {
+			n.e.looks = 0
+		}
+	}
+	for _, p := range out {
+		e, g := p.e, p.e.groupOf(find)
+		if e.group != "" && e.group != g {
+			e.spent = append(e.spent, spell{e.group, e.ticks})
+		}
+		e.group, e.ticks = g, p.ticks
 	}
 	return out
 }

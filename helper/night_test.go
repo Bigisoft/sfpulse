@@ -19,7 +19,7 @@ func newNightTest(t *testing.T) *nightTest {
 
 // clock is a time on 10 March (or the days after, hours above 24).
 func clock(hour, min int) int64 {
-	return time.Date(2026, 3, 10, hour, min, 0, 0, time.Local).Unix()
+	return time.Date(2027, 3, 10, hour, min, 0, 0, time.Local).Unix()
 }
 
 func (n *nightTest) edge(at int64, pct int, charger bool) edge {

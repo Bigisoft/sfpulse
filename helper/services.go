@@ -335,6 +335,15 @@ func serviceAction(sys, sess *dbus.Conn, id, action string) error {
 	if serviceLocked(scope, unit, readAddons(reposDir)) {
 		return fmt.Errorf("%s is a core service and cannot be stopped", unitBase(unit))
 	}
+	c := sys
+	if scope == "user" {
+		c = sess
+	}
+	return unitAction(c, scope, unit, action)
+}
+
+// unitAction lets the systemd of a scope restart or stop a unit, whatever it is.
+func unitAction(c *dbus.Conn, scope, unit, action string) error {
 	method := ""
 	switch action {
 	case "restart":
@@ -344,10 +353,7 @@ func serviceAction(sys, sess *dbus.Conn, id, action string) error {
 	default:
 		return fmt.Errorf("unknown action")
 	}
-	c := sys
-	if scope == "user" {
-		c = sess
-	}
+	id := scope + ":" + unit
 	log.Printf("%s %s", action, id)
 	if c != nil {
 		var job dbus.ObjectPath
