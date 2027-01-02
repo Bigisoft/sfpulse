@@ -112,6 +112,9 @@ func parseCgroup(text string) (unit string, android bool) {
 			p := parts[i]
 			if strings.HasSuffix(p, ".service") || strings.HasSuffix(p, ".scope") {
 				if strings.HasSuffix(p, ".scope") {
+					if p == "init.scope" && i > 0 && strings.HasPrefix(parts[i-1], "user@") {
+						unit = "system:" + parts[i-1] // the user's systemd itself
+					}
 					break
 				}
 				if user && strings.HasPrefix(p, "user@") {

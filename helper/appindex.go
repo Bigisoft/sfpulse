@@ -47,6 +47,11 @@ type sfApp struct {
 	name   string
 	icon   string
 	hidden bool
+
+	mine   bool   // from the user's directory
+	shared bool   // mine, and an entry of the system starts the same program
+	copied bool   // mine, and the system has an entry of the same name
+	file   string // where the program really is, "" when it was not found
 }
 
 // appIndex maps processes to apps using the .desktop files and the list of
@@ -54,6 +59,7 @@ type sfApp struct {
 type appIndex struct {
 	sysDir, userDir string // launcher entries
 	androidDir      string // installed Android apps
+	programDirs     []string
 
 	gen       uint64 // counts the changes: what was decided before one may be wrong
 	entries   uint64 // the entry files as they were read
@@ -70,7 +76,8 @@ type appIndex struct {
 }
 
 func newAppIndex() *appIndex {
-	ix := &appIndex{sysDir: appsDir, userDir: userAppsDir(), androidDir: androidData()}
+	ix := &appIndex{sysDir: appsDir, userDir: userAppsDir(), androidDir: androidData(),
+		programDirs: append([]string{"/home/" + userName + "/.local/bin", "/home/" + userName + "/bin"}, systemBins...)}
 	ix.refresh(true)
 	return ix
 }
@@ -206,7 +213,7 @@ func (ix *appIndex) entryOf(p program) *sfApp {
 	if p.key == "" {
 		return nil
 	}
-	if a := ix.byBin[p.key]; a != nil {
+	if a := ix.byBin[p.key]; a != nil && a.means(p) {
 		return a
 	}
 	if script, ok := strings.CutPrefix(p.key, scriptKey); ok {
@@ -217,12 +224,74 @@ func (ix *appIndex) entryOf(p program) *sfApp {
 	return nil
 }
 
+var systemBins = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// systemProgram tells whether a program is part of the system: it came with
+// the phone or a package and not from the user. What is called harbour- is an
+// app wherever it is.
+func systemProgram(path string) bool {
+	if strings.Contains(path, "/harbour-") || strings.HasPrefix(path, "/usr/local/") {
+		return false
+	}
+	for _, d := range []string{"/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/etc/"} {
+		if strings.HasPrefix(path, d) {
+			return true
+		}
+	}
+	return false
+}
+
+// locate finds where the program of an entry is, past symlinks.
+func (ix *appIndex) locate(p program) string {
+	path := p.path
+	if path == "" && !strings.Contains(p.key, ":") {
+		for _, d := range ix.programDirs {
+			if _, err := os.Stat(filepath.Join(d, p.key)); err == nil {
+				path = filepath.Join(d, p.key)
+				break
+			}
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	return realPath(path)
+}
+
+// means tells whether an entry can stand for a running program that has the
+// name of its own. One of the system always can. One the user made can only for
+// a program the user has, so that nobody makes a part of the system an app
+// by naming it, and with it everything it started.
+func (a *sfApp) means(p program) bool {
+	switch {
+	case !a.mine || a.shared || strings.HasPrefix(p.key, qmlKey) || strings.HasPrefix(p.key, flatpakKey):
+		return true
+	case p.path == "": // its name is all it says
+		for _, d := range systemBins {
+			if _, err := os.Stat(filepath.Join(d, p.key)); err == nil {
+				return false
+			}
+		}
+		return !systemProgram(a.file)
+	case systemProgram(p.path) || systemProgram(a.file):
+		return false
+	}
+	return a.file == "" || p.path == a.prog.path || realPath(p.path) == a.file
+}
+
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return path
+}
+
 // entryStarting finds the entry for a program whose name was cut, if only one
 // can be meant.
 func (ix *appIndex) entryStarting(key string) *sfApp {
 	var found *sfApp
 	for k, a := range ix.byBin {
-		if key != "" && strings.HasPrefix(k, key) {
+		if key != "" && strings.HasPrefix(k, key) && (!a.mine || a.shared || !systemProgram(a.file) && a.file != "") {
 			if found != nil {
 				return nil
 			}
@@ -255,15 +324,23 @@ func (ix *appIndex) loadDesktop() {
 			continue
 		}
 		a := &sfApp{id: "s:" + base, prog: programOf(exec), name: kv["Name"], icon: kv["Icon"],
-			hidden: strings.EqualFold(kv["NoDisplay"], "true")}
+			hidden: strings.EqualFold(kv["NoDisplay"], "true"), mine: i >= nSystem}
+		a.file = ix.locate(a.prog)
 		if a.name == "" {
 			a.name = base
+		}
+		if old := ix.sfByID[a.id]; a.mine && old != nil {
+			a.copied = !old.mine || old.copied
 		}
 		ix.sfByID[a.id] = a
 		if a.prog.key == "" {
 			continue
 		}
-		if old, ok := ix.byBin[a.prog.key]; !ok || a.before(old) {
+		old, ok := ix.byBin[a.prog.key]
+		if a.mine && ok {
+			a.shared = !old.mine || old.shared
+		}
+		if !ok || a.before(old) {
 			ix.byBin[a.prog.key] = a
 		}
 	}

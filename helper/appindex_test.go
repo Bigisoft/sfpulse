@@ -49,7 +49,7 @@ func TestAndroidMetaNoMicroG(t *testing.T) {
 func testIndex(t *testing.T, entries map[string]string) *appIndex {
 	t.Helper()
 	dir := t.TempDir()
-	ix := &appIndex{sysDir: dir + "/system", userDir: dir + "/user", androidDir: dir + "/data/app"}
+	ix := &appIndex{sysDir: dir + "/system", userDir: dir + "/user", androidDir: dir + "/data/app", programDirs: systemBins}
 	for _, d := range []string{ix.sysDir, ix.userDir, ix.androidDir, dir + "/data/system"} {
 		if err := os.MkdirAll(d, 0700); err != nil {
 			t.Fatal(err)

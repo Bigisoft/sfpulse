@@ -136,7 +136,7 @@ func parseUIDs(status string) (uid uint32, same bool) {
 func (t *procTable) identify(pid int, e *procEntry, args []string, parent func() *procEntry) {
 	e.ev, e.own = evFixed, idSystem
 	switch {
-	case e.kernel:
+	case e.kernel, pid == 1, strings.HasPrefix(e.unit, "system:user@"): // the systemd of the phone and of the user
 	case pid == t.self:
 		e.own = idSelf
 	case e.android:
@@ -249,10 +249,10 @@ func (t *procTable) boosterOf(line []string) (boosterPart, string) {
 	}
 	for _, a := range args[1:] {
 		if name, ok := strings.CutPrefix(a, "--application="); ok {
-			if a := t.ix.sfByID["s:"+name]; a != nil {
+			if a := t.ix.sfByID["s:"+name]; a != nil && (!a.mine || a.copied) {
 				return boosterDaemon, a.id
 			}
-			if a := t.ix.byBin[filepath.Base(name)]; a != nil {
+			if a := t.ix.byBin[filepath.Base(name)]; a != nil && (!a.mine || a.shared) {
 				return boosterDaemon, a.id
 			}
 		}
