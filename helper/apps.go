@@ -310,7 +310,8 @@ func (h *helper) stopApp(id string) error {
 // usersProcess looks again right before a signal: the scan remembers whose a
 // process was when it was first seen, and it may have become root's since.
 func usersProcess(pid int, start uint64) bool {
-	if procUID(pid) != userUID {
+	status, _ := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if uid, same := parseUIDs(string(status)); uid != userUID || !same {
 		return false
 	}
 	now, err := readStatStart(pid)
@@ -322,9 +323,9 @@ func readStatStart(pid int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	_, _, _, start, _, ok := parseStat(b)
+	st, ok := parseStat(b)
 	if !ok {
 		return 0, fmt.Errorf("bad stat")
 	}
-	return start, nil
+	return st.start, nil
 }

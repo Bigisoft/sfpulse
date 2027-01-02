@@ -200,6 +200,38 @@ func (a *sfApp) before(b *sfApp) bool {
 	return !a.prog.args && b.prog.args
 }
 
+// entryOf finds the entry for a program. A script runs under its full path; its
+// entry may name it as a program.
+func (ix *appIndex) entryOf(p program) *sfApp {
+	if p.key == "" {
+		return nil
+	}
+	if a := ix.byBin[p.key]; a != nil {
+		return a
+	}
+	if script, ok := strings.CutPrefix(p.key, scriptKey); ok {
+		if a := ix.byBin[filepath.Base(script)]; a != nil && (a.prog.path == "" || a.prog.path == script) {
+			return a
+		}
+	}
+	return nil
+}
+
+// entryStarting finds the entry for a program whose name was cut, if only one
+// can be meant.
+func (ix *appIndex) entryStarting(key string) *sfApp {
+	var found *sfApp
+	for k, a := range ix.byBin {
+		if key != "" && strings.HasPrefix(k, key) {
+			if found != nil {
+				return nil
+			}
+			found = a
+		}
+	}
+	return found
+}
+
 func (ix *appIndex) loadDesktop() {
 	ix.byBin = map[string]*sfApp{}
 	ix.sfByID = map[string]*sfApp{}
