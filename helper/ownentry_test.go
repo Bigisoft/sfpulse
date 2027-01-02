@@ -50,9 +50,10 @@ func TestUserManagerIsFixed(t *testing.T) {
 	ix.again()
 	tab, proc := fakeTable(t, ix)
 	proc.put(userSession...)
+	proc.put(fp{pid: 1, comm: "systemd", cmd: "/usr/lib/systemd/systemd|--system"})
 	proc.file(3572, "cgroup", "1:name=systemd:/user.slice/user-100000.slice/user@100000.service/init.scope\n")
 	tab.scan()
-	for _, pid := range []int{3572, 3573} {
+	for _, pid := range []int{1, 3572, 3573} {
 		if e := tab.cache[pid]; e.ev != evFixed || e.group != idSystem {
 			t.Errorf("pid %d: %s by %d", pid, e.group, e.ev)
 		}
@@ -100,6 +101,7 @@ func TestOwnEntriesThatCount(t *testing.T) {
 		16: {"/usr/bin/jolla-calculator", "s:jolla-calculator"},
 		17: {"fingerterm", "s:fingerterm"},
 		18: {"/usr/libexec/my-tool", idSystem},
+		19: {"/home/user/elsewhere/my-tool", idSystem},
 	}
 	for pid, r := range rows {
 		proc.put(fp{pid: pid, ppid: 1, comm: "x", cmd: r.cmd, uid: u}, fp{pid: pid + 100, ppid: pid, comm: "y", cmd: "y", uid: u})
@@ -108,6 +110,32 @@ func TestOwnEntriesThatCount(t *testing.T) {
 	for pid, r := range rows {
 		if got[pid] != r.want || got[pid+100] != r.want {
 			t.Errorf("%s: %s, started by it %s, want %s", r.cmd, got[pid], got[pid+100], r.want)
+		}
+	}
+}
+
+// The booster of one app is for the system's app, not for an entry of the
+// user's that has its name or starts like a cut command line.
+func TestOwnEntryAndBoosters(t *testing.T) {
+	ix := phoneIndex(t)
+	ix.putEntry(t, "user/system-calls", "/home/user/calls")
+	ix.putEntry(t, "user/alarm", "/home/user/system-alarm")
+	long := "/usr/bin/system-part-with-a-name-that-is-too-long-for-it"
+	ix.putEntry(t, "user/part", long+"-really")
+	ix.again()
+	tab, proc := fakeTable(t, ix)
+	const u = fakeUser
+	proc.put(
+		fp{pid: 10, ppid: 1, comm: "booster-qt5", cmd: booster + "qt5|--application=system-calls", uid: u},
+		fp{pid: 11, ppid: 10, comm: "part", cmd: "part", uid: u},
+		fp{pid: 20, ppid: 1, comm: "booster-qt5", cmd: booster + "qt5|--application=system-alarm", uid: u},
+		fp{pid: 21, ppid: 20, comm: "alarm", cmd: "alarm", uid: u},
+		fp{pid: 30, ppid: 1, comm: "booster-silica-", cmd: booster + "silica-qt5|--daemon", uid: u},
+		fp{pid: 31, ppid: 30, comm: "system-part-wit", cmd: long, area: boosterAt, uid: u},
+	)
+	for pid, g := range tab.groups() {
+		if g != idSystem {
+			t.Errorf("pid %d: %s", pid, g)
 		}
 	}
 }
