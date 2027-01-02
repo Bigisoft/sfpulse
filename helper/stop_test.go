@@ -243,6 +243,7 @@ func TestLocksAndTargets(t *testing.T) {
 	defer func() { userUID = was }()
 	userUID = fakeUser
 	tab, proc := fakeTable(t, phoneIndex(t))
+	tab.refused = func(unit string) bool { return unit != "harbour-tone.service" }
 	h := stopHelper(tab)
 	const u = fakeUser
 	proc.put(

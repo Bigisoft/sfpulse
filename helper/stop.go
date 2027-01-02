@@ -36,17 +36,21 @@ type stopPlan struct {
 }
 
 // mayStop: only what runs as the user and only as the user, and is not kept
-// ready by the system (-prestart) or fixed. A service that is installed is the Services tab's to stop: systemd or the next login would
-// start it again.
+// ready by the system (-prestart) or fixed. In an installed unit that is named
+// like its app, only the app itself, and only if the Services tab leaves the
+// unit alone: a unit that it can stop is stopped there.
 func (e *procEntry) mayStop() bool {
-	return e.uid == userUID && e.sameUser && e.ev != evFixed && !e.prestart && !e.service()
+	if e.uid != userUID || !e.sameUser || e.ev == evFixed || e.prestart {
+		return false
+	}
+	return e.ev != evUnit || e.passing || e.locked && e.window
 }
 
-// service: it runs in an installed unit that is named like its app.
-func (e *procEntry) service() bool { return e.ev == evUnit && !e.passing }
+// service: it runs in an installed unit that the Services tab can stop.
+func (e *procEntry) service() bool { return e.ev == evUnit && !e.passing && !e.locked }
 
 // lock tells whether a group is never stopped, whatever the UI asks, and
-// whether that is because only an installed service of it runs.
+// whether that is because only a service of it runs that the Services tab can stop.
 func (h *helper) lock(id string) (locked, service bool) {
 	switch {
 	case id == idHome, id == idSelf, id == idAndroidSys, id == idSystem, id == idScreen, id == idStandby:
@@ -99,7 +103,7 @@ func (h *helper) planStop(id string, samples []sample) stopPlan {
 		}
 		t := target{pid: s.pid, start: e.start, comm: e.comm, left: e.ev == evNone}
 		switch {
-		case e.ev == evUnit:
+		case e.ev == evUnit && e.passing:
 			if !units[e.unit] {
 				units[e.unit] = true
 				p.units = append(p.units, t)
@@ -201,7 +205,7 @@ func (h *helper) stopSailfish(id string, samples []sample) error {
 	n := 0
 	for _, t := range p.units {
 		e := h.still(t, id)
-		if e == nil || e.ev != evUnit {
+		if e == nil || e.ev != evUnit || !e.passing {
 			continue
 		}
 		scope, unit, ok := splitUnitID(e.unit)

@@ -31,6 +31,7 @@ type procTable struct {
 	transient string                 // where systemd keeps the units that are made for one run
 	reads     int                    // files read
 	installed func(unit string) bool // a unit of the user that came with the phone or a package
+	refused   func(unit string) bool // one that the Services tab does not stop
 
 	ids      uidMap // Android's user ids, and the process they are from
 	idsPid   int
@@ -40,7 +41,8 @@ type procTable struct {
 func newProcTable(ix *appIndex) *procTable {
 	return &procTable{ix: ix, cache: map[int]*procEntry{}, self: os.Getpid(), root: "/proc",
 		transient: userRuntime + "/systemd/transient",
-		installed: func(unit string) bool { return unitFileExists("user", unit) }}
+		installed: func(unit string) bool { return unitFileExists("user", unit) },
+		refused:   func(unit string) bool { return serviceLocked("user", unit, readAddons(reposDir)) }}
 }
 
 // procStat is what we need from /proc/PID/stat.

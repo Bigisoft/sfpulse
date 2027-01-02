@@ -54,6 +54,8 @@ type procEntry struct {
 	android  bool   // runs inside App Support
 	unit     string // "system:x.service" or "user:x.service", "" if none
 	passing  bool   // the unit was made for this run only (systemd-run)
+	locked   bool   // installed, and the Services tab does not stop it
+	window   bool   // the app itself in its unit, and not what belongs to it
 	prestart bool
 
 	starts string // the entry that starts its program, "" if none
@@ -139,7 +141,8 @@ func parseUIDs(status string) (uid uint32, same bool) {
 	return uint32(n), err == nil && ids[1] == ids[0] && ids[2] == ids[0] && ids[3] == ids[0]
 }
 
-// identify decides by the process's own evidence. It reads nothing.
+// identify decides by the process's own evidence. Only for an installed unit
+// it looks up whether the Services tab can stop it.
 func (t *procTable) identify(pid int, e *procEntry, args []string, find func(pid int) *procEntry) {
 	e.ev, e.own = evFixed, idSystem
 	switch {
@@ -204,6 +207,8 @@ func (t *procTable) hostApp(e *procEntry, args []string, find func(pid int) *pro
 	}
 	if strings.HasPrefix(e.unit, "user:") {
 		if a := t.ix.sfByID["s:"+strings.TrimSuffix(e.unit[5:], ".service")]; a != nil && (!a.mine || a.copied || e.mainOf(find).starts == a.id) {
+			e.locked = !e.passing && t.refused(e.unit[5:])
+			e.window = e.starts == a.id && !a.hidden
 			return evUnit, a.id
 		}
 	}
