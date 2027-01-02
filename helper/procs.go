@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -82,8 +83,25 @@ func parseStat(b []byte) (p procStat, ok bool) {
 	return p, true
 }
 
+// maxProcFile caps what is read of one file in /proc: a command line can be
+// megabytes long, and what tells whose it is stands at its beginning.
+const maxProcFile = 64 << 10
+
+func readProc(path string) []byte {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxProcFile))
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
 func cmdlineArgs(pid int) []string {
-	b, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	b := readProc("/proc/" + strconv.Itoa(pid) + "/cmdline")
 	return splitCmdline(b)
 }
 

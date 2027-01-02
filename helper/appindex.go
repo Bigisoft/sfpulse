@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -133,7 +134,7 @@ func (ix *appIndex) refresh(force bool) {
 	if l.IsZero() {
 		return // not there at the moment: the owners stay as they were
 	}
-	if o := parsePackagesList(readTrimRaw(ix.packagesList()), ix.thirdParty); !reflect.DeepEqual(o, ix.owners) {
+	if o := parsePackagesList(readPackagesList(ix.packagesList()), ix.thirdParty); !reflect.DeepEqual(o, ix.owners) {
 		ix.owners = o
 		ix.gen++
 	}
@@ -194,6 +195,26 @@ func parseDesktop(path string, noFollow bool) map[string]string {
 // packagesList is Android's own list of packages and their user ids.
 func (ix *appIndex) packagesList() string {
 	return filepath.Join(filepath.Dir(ix.androidDir), "system", "packages.list")
+}
+
+// maxPackagesList is far above any real list: a line has about 200 bytes.
+const maxPackagesList = 4 << 20
+
+// readPackagesList reads the whole lines of the list.
+func readPackagesList(path string) string {
+	f, err := openRegular(path, false)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxPackagesList+1))
+	if err != nil {
+		return ""
+	}
+	if len(b) > maxPackagesList {
+		b = b[:bytes.LastIndexByte(b[:maxPackagesList], '\n')+1]
+	}
+	return string(b)
 }
 
 // before tells which of two entries stands for the program they both start: a

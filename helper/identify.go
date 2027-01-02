@@ -88,11 +88,7 @@ const looksForName = 3
 // read reads one file of a process. Every read of a scan goes through here.
 func (t *procTable) read(pid int, name string) []byte {
 	t.reads++
-	b, err := os.ReadFile(filepath.Join(t.root, strconv.Itoa(pid), name))
-	if err != nil {
-		return nil
-	}
-	return b
+	return readProc(filepath.Join(t.root, strconv.Itoa(pid), name))
 }
 
 // look reads what a process says about itself.
