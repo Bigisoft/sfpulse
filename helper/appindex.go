@@ -208,7 +208,7 @@ func (a *sfApp) before(b *sfApp) bool {
 }
 
 // entryOf finds the entry for a program. A script runs under its full path; its
-// entry may name it as a program.
+// entry may name it as a program, or go through a symlink.
 func (ix *appIndex) entryOf(p program) *sfApp {
 	if p.key == "" {
 		return nil
@@ -217,8 +217,11 @@ func (ix *appIndex) entryOf(p program) *sfApp {
 		return a
 	}
 	if script, ok := strings.CutPrefix(p.key, scriptKey); ok {
-		if a := ix.byBin[filepath.Base(script)]; a != nil && (a.prog.path == "" || a.prog.path == script) {
-			return a
+		real := realPath(script)
+		for _, key := range []string{scriptKey + real, filepath.Base(script)} {
+			if a := ix.byBin[key]; a != nil && (a.prog.path == script || a.file == real) && a.means(p) {
+				return a
+			}
 		}
 	}
 	return nil
@@ -342,6 +345,9 @@ func (ix *appIndex) loadDesktop() {
 		}
 		if !ok || a.before(old) {
 			ix.byBin[a.prog.key] = a
+		}
+		if real := scriptKey + a.file; a.file != "" && a.file != a.prog.path && ix.byBin[real] == nil {
+			ix.byBin[real] = a // a script that is started through a symlink
 		}
 	}
 }
