@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/godbus/dbus/v5"
@@ -74,11 +75,18 @@ func TestInstalledUnitIsNotPassing(t *testing.T) {
 	}
 }
 
-// fakeSystemd answers for the user's units.
+// fakeSystemd answers for the user's units. The bus calls it from goroutines
+// of its own.
 type fakeSystemd struct {
-	calls     chan string
-	fragment  string
-	transient bool
+	calls chan string
+	mu    sync.Mutex
+	props map[string]interface{}
+}
+
+func (f *fakeSystemd) says(fragment string, transient bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.props = map[string]interface{}{"FragmentPath": fragment, "Transient": transient}
 }
 
 func (f *fakeSystemd) StopUnit(unit, mode string) (dbus.ObjectPath, *dbus.Error) {
@@ -91,11 +99,10 @@ func (f *fakeSystemd) GetUnit(unit string) (dbus.ObjectPath, *dbus.Error) {
 }
 
 func (f *fakeSystemd) Get(iface, prop string) (dbus.Variant, *dbus.Error) {
-	switch iface + "." + prop {
-	case systemdName + ".Unit.Transient":
-		return dbus.MakeVariant(f.transient), nil
-	case systemdName + ".Unit.FragmentPath":
-		return dbus.MakeVariant(f.fragment), nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.props[prop]; ok && iface == systemdName+".Unit" {
+		return dbus.MakeVariant(v), nil
 	}
 	return dbus.Variant{}, dbus.MakeFailedError(os.ErrNotExist)
 }
@@ -140,7 +147,7 @@ func TestStopUnitOfAnApp(t *testing.T) {
 		{filepath.Join(tab.transient, "other.service"), true},
 		{"", true},
 	} {
-		sd.fragment, sd.transient = c.fragment, c.transient
+		sd.says(c.fragment, c.transient)
 		if err := h.stop("s:harbour-web"); err == nil || !strings.Contains(err.Error(), "cannot be stopped") {
 			t.Errorf("%v: %v", c, err)
 		}
@@ -148,7 +155,7 @@ func TestStopUnitOfAnApp(t *testing.T) {
 	if len(sd.calls) != 0 {
 		t.Fatalf("systemd was asked to stop: %s", <-sd.calls)
 	}
-	sd.fragment, sd.transient = own, true
+	sd.says(own, true)
 	if err := h.stop("s:harbour-web"); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +202,7 @@ func TestStopSparesUnitsOfTheSession(t *testing.T) {
 	proc.put(userSession...)
 	for _, n := range []string{"pulseaudio", "dbus"} {
 		transientFile(t, tab, n+".service")
-		sd.fragment, sd.transient = filepath.Join(tab.transient, n+".service"), true
+		sd.says(filepath.Join(tab.transient, n+".service"), true)
 		if err := h.stop("s:" + n); err == nil || err.Error() != "not running" {
 			t.Errorf("%s: %v", n, err)
 		}
