@@ -198,9 +198,9 @@ type networkJSON struct {
 }
 
 // netGroup is the group a socket belongs to on the Network tab: apps as
-// everywhere, other host processes by their own name.
+// everywhere, other host processes by their own name. A booster's is no help.
 func netGroup(e *procEntry) string {
-	if e.group == idSystem && e.comm != "" && !e.android {
+	if e.group == idSystem && e.comm != "" && !e.android && e.booster == noBooster {
 		return "sys:" + e.comm
 	}
 	return e.group
@@ -209,26 +209,30 @@ func netGroup(e *procEntry) string {
 // socketGroups assigns each socket to a group. Android apps have their own
 // uid, so their sockets are matched by uid; the rest through /proc/PID/fd.
 func (h *helper) socketGroups(socks []sock, samples []sample) map[uint64]string {
-	uidGroup := map[uint32]string{}
+	android := map[uint32]string{}
 	var host []sample
 	for _, p := range samples {
-		if p.e.android {
-			if p.e.uid >= 510000 {
-				if g, ok := uidGroup[p.e.uid]; !ok || g == idAndroidSys {
-					uidGroup[p.e.uid] = p.e.group
-				}
-			}
+		if !p.e.android {
+			host = append(host, p)
 			continue
 		}
-		host = append(host, p)
+		uid, g := p.e.uid, p.e.group
+		if uid == 0 || uid == userUID {
+			continue // shared with the phone's own processes
+		}
+		if old := android[uid]; old == "" || old == idAndroidSys || g != idAndroidSys && g < old {
+			android[uid] = g
+		}
 	}
+	// whoever has no process any more
+	owners := dataWho{ids: h.procs.ids, apps: h.procs.ix.owners}
 	res := map[uint64]string{}
 	want := map[uint64]bool{}
 	for _, s := range socks {
-		if g, ok := uidGroup[s.uid]; ok {
+		if g, ok := android[s.uid]; ok {
 			res[s.inode] = g
-		} else if s.uid >= 500000 {
-			res[s.inode] = idAndroidSys
+		} else if owners.ids.inside(s.uid) >= 0 {
+			res[s.inode] = owners.who(s.uid)
 		} else {
 			want[s.inode] = true
 		}
