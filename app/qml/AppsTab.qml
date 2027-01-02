@@ -93,7 +93,11 @@ TabItem {
                         visible: !model.locked
                         onClicked: app.confirm(qsTr("Stopping %1").arg(model.name), app.stopApp, [model.id], app.stopNote(model.id))
                     }
-                    MenuLabel { visible: model.locked; text: qsTr("System component, cannot be stopped") }
+                    MenuLabel {
+                        visible: model.locked
+                        text: model.service ? qsTr("Runs as a service, see Services")
+                                            : qsTr("System component, cannot be stopped")
+                    }
                     MenuItem { text: qsTr("Details"); onClicked: app.openConsumer(model.id) }
                 }
             }

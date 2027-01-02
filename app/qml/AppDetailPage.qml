@@ -302,7 +302,7 @@ Page {
                 }
                 Label {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: qsTr("System component")
+                    text: page.d && page.d.service ? qsTr("Runs as a service, see Services") : qsTr("System component")
                     font.pixelSize: Theme.fontSizeExtraSmall
                     color: Theme.secondaryColor
                 }
