@@ -13,10 +13,13 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-// Stopping a Sailfish app. What belongs to it was decided in some scan before;
-// right before each signal that is decided again from /proc, for the very
-// process the signal goes to. The app itself is asked first, what it started
-// only if it is still there when the app is gone.
+// Stopping a Sailfish app. What belongs to it was decided in some scan before.
+// Right before a signal that is decided again from /proc, with the launcher
+// entries as last read. Once the app has ended nothing tells any more what it
+// started: then only the process has to be the same and no app itself. Of a
+// unit one process is checked, and systemd is asked about the unit. The app is
+// asked to end first, what it started only if it is still there when the app
+// is gone.
 
 // stopPatience is how long a process may take to end when asked to.
 var stopPatience = 4 * time.Second
@@ -117,7 +120,7 @@ func (h *helper) planStop(id string, samples []sample) stopPlan {
 	return p
 }
 
-// now decides anew whose a process is, and asks /proc for everything.
+// now decides again whose a process is and takes nothing from earlier scans.
 func (t *procTable) now(pid int) *procEntry {
 	seen := map[int]*procEntry{}
 	var find func(pid int) *procEntry

@@ -10,8 +10,10 @@ import (
 // Which app a process belongs to. The first that fits decides:
 //
 //  1. what it can only be: this helper, a kernel thread, the home screen. In
-//     Android the owner of the process, as every app has a user id of its own.
-//  2. a systemd unit of the user that is named like a launcher entry.
+//     Android the owner of the process, as nearly every app has a user id of
+//     its own.
+//  2. a systemd unit of the user that is named like a launcher entry. An entry
+//     the user made has to start the unit's main process too.
 //  3. a sandbox (firejail) whose command is the program of an entry.
 //  4. its own command line: the program of an entry, or its script.
 //  5. its parent: the nearest ancestor that one of these tells something about.

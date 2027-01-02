@@ -415,8 +415,8 @@ String arguments from QML look like `[{ "type": "s", "value": id }]`, booleans `
 
 | | What tells it | Result |
 |---|---|---|
-| 1 | Pulse's own service; a kernel thread; `lipstick`; for Android the user id of the process, looked up in Android's package list. The numbers of the container come from `uid_map`. Only packages the user installed count. If packages share a user id, the process name picks one of them, and if nobody has the id (isolated processes) it decides alone. | Pulse, Sailfish OS, Home screen, the Android app or Android system |
-| 2 | A systemd user unit named like a launcher entry | that entry |
+| 1 | Pulse's own service; a kernel thread; the systemd of the phone and of the user (`user@.service` itself); `lipstick`; for Android the user id of the process, looked up in Android's package list. The numbers of the container come from `uid_map`. Only packages the user installed count. If packages share a user id, the process name picks one of them, and if nobody has the id (isolated processes) it decides alone. | Pulse, Sailfish OS, Home screen, the Android app or Android system |
+| 2 | A systemd user unit named like a launcher entry. An entry the user made must also start the unit's main process, unless it is a copy of one of the system | that entry |
 | 3 | `firejail` whose command after `--` is the program of an entry | that entry |
 | 4 | The command line: the program of an entry, or the script an interpreter runs. An interpreter or a wrapper (`python3`, `sh`, `env`, `invoker`) is never an app's program. If a booster had to cut the line, the only entry that starts like it. | that entry |
 | 5 | The nearest ancestor that 1 to 4 tell something about. Not past the home screen, systemd or a booster. What runs in the Terminal is the Terminal. | the ancestor's app |
@@ -424,9 +424,10 @@ String arguments from QML look like `[{ "type": "s", "value": id }]`, booleans `
 
 - **Boosters** wait, and then become an app in the same process. Until then they are Sailfish OS, with their daemon and its sandbox, also the ones that wait for one app only (`--application=`). Otherwise Browser, Mail and Camera would always look as if they ran. What comes out of a booster for one app is that app.
 - **Again**: a process is looked at again when its name or parent changes or the launcher entries or packages were read again, and up to three times while it has no name yet. Names of kernel threads change all the time and do not count. Otherwise a scan reads `/proc/PID/stat` of each process and nothing else; `TestScanReads` holds that.
+- **The user's own entries** (`~/.local/share/applications`) never make a part of the system an app. They match a program outside `/usr`, `/bin`, `/lib` and `/etc` at the place they name, one called `harbour-...`, a `sailfish-qml` app, or one that an entry of the system starts too. Cost: an own entry for another program in `/usr/bin` is not listed; it counts as what started it.
 - **Entries**: several can start one program. A visible one counts, then one that starts the program without arguments, then the first by name. Files are read again when their size or time changes.
 - **Battery**: when a process changes its group, its time up to then stays with the old one.
-- **Stop** (`helper/stop.go`): see README. Only processes that run as the user alone; never what is fixed (1), started with `-prestart` or an installed service.
+- **Stop** (`helper/stop.go`): see README. Only processes whose user ids are all the user's; never what is fixed (1) or started with `-prestart`. A unit is stopped through systemd only if it has no installed unit file and systemd says `Transient` and a `FragmentPath` in the user's `transient` directory; without an answer nothing is stopped. In an installed unit: if Services can stop it, it is stopped there and the app says so; otherwise only the process that a visible entry starts gets a signal.
 
 ## 13. Pitfalls found while grounding this
 
