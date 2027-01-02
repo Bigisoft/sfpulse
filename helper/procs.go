@@ -202,7 +202,11 @@ func (t *procTable) scan() []sample {
 		}
 	}
 	for _, p := range out {
-		p.e.group = p.e.groupOf(find)
+		e, g := p.e, p.e.groupOf(find)
+		if e.group != "" && e.group != g {
+			e.spent = append(e.spent, spell{e.group, e.ticks})
+		}
+		e.group, e.ticks = g, p.ticks
 	}
 	return out
 }
